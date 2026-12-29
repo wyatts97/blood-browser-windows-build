@@ -16,6 +16,8 @@ Blood Browser is under the MIT licence, copyright Context.dev and Blood Browser 
 
 This build changes the engine: `patches/` holds each change. The other workflow builds the engine unmodified.
 
+The live page is compiled with whole-program optimisation and a recording of what the engine runs most (`tuning/`). To make a new recording: compile the pieces in a run's `livepage-ir` with `-fprofile-generate`, link them with LLVM's profile runtime and `tuning/saver.c`, open some pages, and merge the files with `llvm-profdata`. An old recording keeps working: functions that changed are compiled without it.
+
 "Measure live pages on Windows" shows where the memory of ten live pages goes (`tools/measure.py`).
 
 Parts of it follow Blood Browser's own remote control (`pkg/app/cdp_*.blood`), which has the MIT licence.

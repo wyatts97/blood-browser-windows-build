@@ -30,11 +30,12 @@ jobs:
           cp -r own/livepage pkg/livepage
           # Our changes to the engine, each explained in its own code.
           for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
+          cp -r own/tuning "$RUNNER_TEMP/tuning"
           rm -rf own
       - name: Install the build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time
+          sudo apt-get install -y -qq clang lld clang-19 lld-19 gcc-mingw-w64-x86-64 time
           packaging/ci/provision-compiler-memory.sh
       - name: Install the engine's pinned Blood compiler
         run: |
@@ -70,7 +71,7 @@ jobs:
       - name: Link
         run: |
           mkdir out
-          JOBS=4 packaging/windows/build-x64.sh "$RUNNER_TEMP/win-ir" out/livepage.exe
+          CC="$RUNNER_TEMP/tuning/clang.sh" JOBS=4 packaging/windows/build-x64.sh "$RUNNER_TEMP/win-ir" out/livepage.exe
           cp LICENSE out/LICENSE.txt
           cd out
           file livepage.exe
