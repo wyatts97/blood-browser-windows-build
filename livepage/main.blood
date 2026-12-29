@@ -18,7 +18,7 @@ const FIRST_LOOK: u64 = 100 * MILLISECOND
 const LAST_LOOK: u64 = 2000 * MILLISECOND
 const LOAD_TIMEOUT_MS: u64 = 30_000
 
-extern service Native {
+shareable extern service Native {
     @target(os: "windows")
     fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain"
     @target(os: "windows")
