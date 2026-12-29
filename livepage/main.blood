@@ -1,0 +1,395 @@
+/// Keeps one page alive for a browser window: takes the window's input, runs the page, and paints
+/// it into memory both share.
+///
+/// Usage: livepage MEMORY BYTES. MEMORY names a mapping with `SLOTS` pictures in BYTES bytes.
+/// Commands come over standard input and events go to standard output (`wire.blood`).
+///
+/// Input, resizing and the check for changes follow Blood Browser's own remote control
+/// (`pkg/app/cdp_*.blood`, MIT licence).
+namespace livepage
+
+/// The window shows one picture while the page paints the other.
+const SLOTS: u64 = 2
+const MILLISECOND: u64 = 1_000_000
+/// The shortest time between two pictures: 60 per second.
+const FRAME: u64 = 16 * MILLISECOND
+/// Drawing on a canvas leaves no trace in the document, so a quiet page is looked at now and then.
+const FIRST_LOOK: u64 = 100 * MILLISECOND
+const LAST_LOOK: u64 = 2000 * MILLISECOND
+const LOAD_TIMEOUT_MS: u64 = 30_000
+
+extern service Native {
+    @target(os: "windows")
+    fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain"
+    @target(os: "windows")
+    fn open_mapping(access: u32, inherit: i32, name: std.ffi.CStr) -> u64 = "OpenFileMappingA"
+    @target(os: "windows")
+    fn map_view(handle: u64, access: u32, high: u32, low: u32, bytes: u64) -> u64 = "MapViewOfFile"
+    @target(os: "windows")
+    fn copy(to: u64, from: [u8]) -> u64 = "memcpy"
+}
+const MAP_WRITE: u32 = 2
+
+struct Live {
+    /// Where the shared pictures start, and the room for each.
+    memory: u64
+    room: u64
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The slot the window shows, and the one it hasn't taken yet.
+    showing: Option<u8> = .None
+    waiting: bool = false
+    /// What the last picture was painted from, its hash, and when.
+    marks: u64 = 0
+    hash: u64 = 0
+    drawn: u64 = 0
+    look: u64 = FIRST_LOOK
+    status: Status = Status {}
+    /// The address last asked for, for an error page to try again.
+    wanted: str = ""
+    failure: str = ""
+    cursor: str = ""
+    link: str = ""
+    over: u32 = 0
+    quit: bool = false
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    provide { std.os.Libc, std.tasks.PoolTasks, Native } {
+        if args.len() == 2 && args[0] == "__windows_root" {
+            // Networking starts this program again to have Windows complete a certificate chain.
+            let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
+            return if Native.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
+        }
+        if args.len() != 2 { std.sys.Stdio.eprintln("usage: livepage MEMORY BYTES"); return 2 }
+        let bytes = std.num.parse_u64(args[1]) ?? 0
+        let memory = provide { std.mem.Arena } {
+            let handle = Native.open_mapping(MAP_WRITE, 0, std.ffi.CStr.from_str(args[0]))
+            if handle == 0 { 0 } else { Native.map_view(handle, MAP_WRITE, 0, 0, bytes) }
+        }
+        if memory == 0 || bytes == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
+        // A page from the web gets no files. What it may reach on the local network is still open.
+        let config = net.Config { allow_file: false }
+        net.with_io(config, { move io => serve(move io, Live { memory, room: bytes / SLOTS }) })
+        0
+    }
+}
+
+fn send(l: Live) needs { std.sys.Stdio } { std.sys.Stdio.write_out(l.out.view_of()) catch { _ => {} } }
+
+fn serve(move io: net.Handle, move live: Live) needs { std.sys.Stdio, std.tasks.Tasks, Native } {
+    let l = move live
+    let events = io.rx.sink()
+    scope {
+        let reading = fork { read_commands(events) }
+        let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
+        let _ = p.set_content("", "about:blank")
+        say_hello(mut l.out)
+        send(l)
+        while !l.quit {
+            let commands = std.mem.take(mut p.host.tools.wire)
+            for i in 0..commands.len() {
+                // The reader sends nothing when the window is gone or talks nonsense.
+                let c = decode(commands[i]) catch { _ => .Quit }
+                act(mut l, mut p, move c)
+                if l.quit { break }
+            }
+            if l.quit { break }
+            open_windows(mut l, mut p)
+            p.host.enter(p.top)
+            let next = show(mut l, mut p)
+            report(mut l, mut p)
+            let _ = p.pump(next)
+        }
+        p.close()
+        std.tasks.Task.join_ok(move reading)
+    }
+    events.release()
+}
+
+/// Hands commands to the page's own event queue, so one wait covers the network and the window.
+fn read_commands(events: std.sync.Sink<net.Event>) needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    loop {
+        let whole = read_message(mut b)
+        let bytes: Vec<u8> = if whole { b.view_of().to_vec() } else { [] }
+        let last = bytes.is_empty() || bytes[0] == 11
+        let _ = events.send(.WsMessage { id: net.WIRE, text: false, bytes: move bytes })
+        if last { return }
+    }
+}
+
+fn read_message(mut b: std.bytes.Bytes) -> bool needs { std.sys.Stdio } {
+    if !read_exactly(mut b, 4) { return false }
+    let r = Reader {}
+    let n = get_number(b.view_of(), mut r, 4) catch { _ => 0 }
+    n > 0 && n <= MAX_MESSAGE && read_exactly(mut b, n)
+}
+
+fn read_exactly(mut b: std.bytes.Bytes, n: u64) -> bool needs { std.sys.Stdio } {
+    b.clear()
+    loop {
+        if b.len() == n { return true }
+        let got = std.sys.Stdio.read_in_max(mut b, n - b.len()) catch { _ => 0 }
+        if got == 0 { return false }
+    }
+}
+
+fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio } {
+    p.host.enter(p.top)
+    // Whatever the window says may change the page, so look at it soon.
+    l.look = FIRST_LOOK
+    match move c {
+        .Hello(version) => { if version != VERSION { l.quit = true } }
+        .Resize { width, height, scale, dark } => resize(mut p, width.to_f32() / scale, height.to_f32() / scale, scale, dark)
+        .Go(url) => go(mut l, mut p, url)
+        .Travel(by) => {
+            l.failure = ""
+            p.host.travel(0, by.to_i64())
+            p.make_journeys()
+        }
+        .Reload => {
+            if l.failure != "" { let again = l.wanted.clone(); go(mut l, mut p, again) }
+            else { p.execute("location.reload()") catch { _ => {} } }
+        }
+        .Stop => p.execute("window.stop()") catch { _ => {} }
+        .Mouse { kind, x, y, button, buttons, count, mods, dx, dy } => {
+            let q = web.Pointer {
+                at: base.Point { x, y }, button: button.to_i16(), buttons: buttons.to_u16(), count: count.to_i32()
+                shift: mods & SHIFT != 0, ctrl: mods & CTRL != 0, alt: mods & ALT != 0, meta: mods & META != 0
+            }
+            mouse(mut l, mut p, kind, move q, dx, dy)
+        }
+        .Key { down, repeat, mods, vk, location, key, code, text } => {
+            let k = web.Key {
+                key: move key, code: move code, vk, text: move text, location: location.to_u32(), repeat
+                shift: mods & SHIFT != 0, ctrl: mods & CTRL != 0, alt: mods & ALT != 0, meta: mods & META != 0
+            }
+            let doc = key_doc(mut p)
+            if p.open_heap(doc) is .Some(h) {
+                if down { web.user_key_down(mut p.runtimes[h.ix], k, k.text.is_empty()) } else { web.user_key_up(mut p.runtimes[h.ix], k) }
+                p.close_heap(h)
+                if down { p.follow_tab(doc, k.shift) }
+            }
+        }
+        .Text(text) => {
+            let doc = key_doc(mut p)
+            if p.open_heap(doc) is .Some(h) { web.user_text(mut p.runtimes[h.ix], text); p.close_heap(h) }
+        }
+        .Shown(slot) => { l.showing = .Some(slot); l.waiting = false }
+        .Copy => {
+            let text = p.evaluate("String(getSelection())") catch { _ => "\"\"" }
+            let plain = if std.json.Value.parse(text) is .Some(v) { v.as_str() ?? "" } else { "" }
+            say_copied(mut l.out, plain)
+            send(l)
+        }
+        .Quit => l.quit = true
+    }
+}
+
+fn go(mut l: Live, mut p: web.Page, url: str) needs { std.sys.Stdio } {
+    l.wanted = url.clone()
+    l.failure = ""
+    let now = l.status.clone()
+    now.url = url.clone()
+    now.loading = true
+    now.error = ""
+    say_status(mut l.out, now)
+    send(l)
+    l.status = move now
+    let _ = p.goto_timed(url, LOAD_TIMEOUT_MS) catch { e => { l.failure = e.message.clone(); return } }
+}
+
+fn resize(mut p: web.Page, w: f32, h: f32, scale: f32, dark: bool) {
+    if p.host.o.width == w && p.host.o.height == h && p.host.o.scale == scale && p.host.o.dark == dark { return }
+    p.host.o.width = w
+    p.host.o.height = h
+    p.host.o.scale = scale
+    p.host.o.dark = dark
+    p.host.view.size = base.Size { w, h }
+    p.host.view.phone_dirty = true
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired { continue }
+        let size = p.host.view.size
+        p.host.view.css.media = web.media_of(p.host.o, size)
+        p.host.view.sheets_dirty = true
+        p.host.view.layout_dirty = true
+    }
+    p.host.enter(p.top)
+    if p.open_heap(p.top) is .Some(heap) {
+        web.user_resized(mut p.runtimes[heap.ix])
+        p.close_heap(heap)
+    }
+}
+
+/// The innermost document under a point of the window, the node there, and the point inside it.
+fn hit_at(mut p: web.Page, x: f32, y: f32) -> (u32, base.NodeId, base.Point) {
+    let at = base.Point { x, y }
+    let doc = p.top
+    let node = base.NO_NODE
+    for _ in 0..32 {
+        p.host.enter(doc)
+        node = web.pointer_hit(mut p.host, at.x, at.y)
+        if node.is_none() { break }
+        let .Some(d) = p.host.view.frames.lookup(node.ix) else { break }
+        let .Some(inner) = web.into_frame(mut p.host, node, at) else { break }
+        at = inner
+        doc = d
+    }
+    p.host.enter(p.top)
+    (doc, node, at)
+}
+
+fn mouse(mut l: Live, mut p: web.Page, kind: MouseKind, move q: web.Pointer, dx: f32, dy: f32) needs { std.sys.Stdio } {
+    let (doc, node, at) = hit_at(mut p, q.at.x, q.at.y)
+    if kind is .Leave { node = base.NO_NODE }
+    q.at = at
+    if l.over != doc && l.over < p.host.documents() {
+        // The pointer leaves one document for another.
+        if p.open_heap(l.over) is .Some(h) { web.user_move(mut p.runtimes[h.ix], base.NO_NODE, q); p.close_heap(h) }
+    }
+    l.over = doc
+    if kind is .Move | .Leave { hover(mut l, mut p, doc, node) }
+    let h = p.open_heap(doc) ?? return
+    let scrolled = true
+    match kind {
+        .Move | .Leave => web.user_move(mut p.runtimes[h.ix], node, q)
+        .Down => web.user_down(mut p.runtimes[h.ix], node, q)
+        .Up => web.user_up(mut p.runtimes[h.ix], node, q)
+        .Wheel => scrolled = web.user_wheel(mut p.runtimes[h.ix], node, q, dx, dy)
+    }
+    p.close_heap(h)
+    if !scrolled { p.wheel_outer(doc, dx, dy) }
+}
+
+/// Tells the window which pointer to show, and where the link under it goes.
+fn hover(mut l: Live, mut p: web.Page, doc: u32, node: base.NodeId) needs { std.sys.Stdio } {
+    let link = ""
+    p.host.enter(doc)
+    let cursor = "auto"
+    if node.is_some() && node.ix < p.host.view.styles.of_node.len() {
+        let style = p.host.view.styles.of_node[node.ix]
+        if style < p.host.view.styles.pool.len() { cursor = p.host.view.styles.texts[p.host.view.styles.pool[style].text].cursor.clone() }
+    }
+    let n = node
+    while n.is_some() {
+        if p.host.doc.attr(n, base.atom.HREF) is .Some(href) && p.host.doc.name(n) == "a" {
+            link = if (try std.url.resolve(p.host.doc.url, href)) is .Ok(u) { u.href() } else { "" }
+            break
+        }
+        n = p.host.doc.at(n).parent
+    }
+    p.host.enter(p.top)
+    if cursor == l.cursor && link == l.link { return }
+    say_hover(mut l.out, cursor, link)
+    send(l)
+    l.cursor = move cursor
+    l.link = move link
+}
+
+/// The document that has the keyboard: the innermost frame whose element has the focus.
+fn key_doc(mut p: web.Page) -> u32 {
+    let doc = p.top
+    for _ in 0..8 {
+        p.host.enter(doc)
+        let n = p.host.html_api.focused.lookup(doc) ?? base.NO_NODE
+        let next: Option<u32> = if n.is_some() { p.host.view.frames.lookup(n.ix) } else { .None }
+        let .Some(d) = next else { break }
+        doc = d
+    }
+    p.host.enter(p.top)
+    doc
+}
+
+/// Pages that open a window get a tab instead, from the window.
+fn open_windows(mut l: Live, mut p: web.Page) needs { std.sys.Stdio } {
+    let asked: Vec<(u32, str)> = []
+    for i in 0..p.host.tops.len() {
+        let context = p.host.tops[i].context
+        let doc = p.host.tops[i].doc
+        if context == 0 || p.host.tops[i].told || doc == web.NO_SLOT { continue }
+        p.host.enter(doc)
+        let url = p.host.doc.url.clone()
+        p.host.enter(p.top)
+        // It starts blank, and gets its address when its script or link goes on.
+        if url is "" | "about:blank" { continue }
+        p.host.tops[i].told = true
+        asked.push((context, move url))
+    }
+    for (context, url) in asked {
+        p.close_window(context)
+        say_open(mut l.out, url)
+        send(l)
+    }
+}
+
+fn report(mut l: Live, mut p: web.Page) needs { std.sys.Stdio } {
+    p.host.enter(p.top)
+    let (steps, at) = p.host.page_history(0)
+    let failed = l.failure != ""
+    let now = Status {
+        url: if failed { l.wanted.clone() } else { p.host.doc.url.clone() }
+        title: if failed { "" } else { p.title() }
+        loading: !failed && !(p.host.view.phase is .Empty | .Complete | .Failed)
+        back: at > 0, forward: at + 1 < steps.len(), error: l.failure.clone()
+    }
+    if !failed && p.host.view.error is .Some(e) { now.error = e.message.clone() }
+    if now == l.status { return }
+    say_status(mut l.out, now)
+    send(l)
+    l.status = move now
+}
+
+/// A number that changes when a document's content, styles or scroll position do.
+fn page_marks(mut p: web.Page) -> u64 {
+    let b = std.bytes.Bytes.new()
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired { continue }
+        b.push_u64_le(p.host.doc.version)
+        b.push_u32_le(p.host.view.style_pass.to_u32())
+        b.push_u32_le(p.host.view.scroll.x.to_bits())
+        b.push_u32_le(p.host.view.scroll.y.to_bits())
+        b.push_u32_le(p.host.view.size.w.to_bits())
+        b.push_u32_le(p.host.view.size.h.to_bits())
+        b.push_u32_le(p.host.view.images.len().to_u32())
+        if !p.host.cssom.anims.is_empty() { b.push_u64_le(std.perf.now_ns()) }
+    }
+    p.host.enter(p.top)
+    std.bytes.load_u64_le(std.hash.blake3(b), 0)
+}
+
+/// Paints when something changed and the window is ready. Answers when to look again.
+fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
+    let now = std.perf.now_ns()
+    if now < l.drawn + FRAME { return l.drawn + FRAME }
+    let _ = p.present()
+    let marks = page_marks(mut p)
+    if l.waiting { return now + FRAME }
+    let quiet = marks == l.marks
+    if quiet && now < l.drawn + l.look { return l.drawn + l.look }
+    p.host.enter(p.top)
+    p.host.ensure_layout()
+    let (size, _) = p.host.shown_size()
+    let clip = base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }
+    web.paint_selection(mut p.host)
+    let raster.Bitmap { w, h, px } = p.host.paint(clip, base.WHITE)
+    let done = std.perf.now_ns()
+    let hash = std.bytes.load_u64_le(std.hash.blake3(px), 0)
+    // A page that is slow to paint is painted less often, so its scripts get most of the time.
+    l.drawn = done + (done - now) / 2
+    l.marks = marks
+    if hash == l.hash || px.is_empty() || px.len() > l.room {
+        l.look = std.num.min(l.look * 2, LAST_LOOK)
+        return l.drawn + l.look
+    }
+    l.hash = hash
+    l.look = FIRST_LOOK
+    let slot: u8 = if l.showing is .Some(0) { 1 } else { 0 }
+    let _ = Native.copy(l.memory + slot.to_u64() * l.room, px.view_of())
+    l.waiting = true
+    say_frame(mut l.out, slot, w, h, ((done - now) / 1000).to_u32())
+    send(l)
+    l.drawn + FRAME
+}

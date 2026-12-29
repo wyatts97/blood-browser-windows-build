@@ -1,0 +1,98 @@
+# Builds the live page program (livepage/) with the Blood Browser engine for Windows x64.
+name: Build live page for Windows
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  # Blood Browser v0.1.12. The commit is pinned, because a tag can be moved.
+  ENGINE_COMMIT: a14972a33970b607dfe22ae0657918fe6bc9c643
+
+jobs:
+  build:
+    # Blood Browser builds its own ARM Linux program on this machine type, with swap, in 6 minutes.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: context-dot-dev/blood-browser
+          ref: ${{ env.ENGINE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: own
+          persist-credentials: false
+      - name: Add the program to the engine's workspace
+        run: |
+          cp -r own/livepage pkg/livepage
+          rm -rf own
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time
+          packaging/ci/provision-compiler-memory.sh
+      - name: Install the engine's pinned Blood compiler
+        run: |
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          installer="$RUNNER_TEMP/blood-install.sh"
+          curl -fsSL --retry 3 -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $installer" | sha256sum -c -
+          sh "$installer" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version | grep -F "blood $version "
+      - name: Check and test the program's own code
+        run: |
+          blood pkg fetch
+          blood check livepage --all-errors
+          blood test livepage
+      - name: Compile
+        # Without BLOOD_QUERY_V2_COLD, unlike upstream's Windows job: it is for 8 or more processors.
+        run: |
+          blood pkg fetch
+          mkdir -p "$RUNNER_TEMP/win-ir"
+          while sleep 30; do free -m | awk '/Mem|Swap/ { printf "%s %s of %s MB  ", $1, $3, $2 } END { print "" }'; done &
+          monitor=$!
+          trap 'kill $monitor' EXIT
+          /usr/bin/time -v -o "$RUNNER_TEMP/time.txt" \
+            blood build livepage.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/win-ir"
+      - name: Report time and memory
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/time.txt" ]; then
+            grep -E 'Elapsed|Maximum resident|Exit status|terminated' "$RUNNER_TEMP/time.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          free -h
+      - name: Link
+        run: |
+          mkdir out
+          JOBS=4 packaging/windows/build-x64.sh "$RUNNER_TEMP/win-ir" out/livepage.exe
+          cp LICENSE out/LICENSE.txt
+          cd out
+          file livepage.exe
+          sha256sum livepage.exe | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: livepage-windows-x64
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+  test:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: livepage-windows-x64
+          path: in
+      - name: Start the program on Windows
+        shell: pwsh
+        run: |
+          # Without its arguments it explains itself and ends with 2.
+          in/livepage.exe
+          if ($LASTEXITCODE -ne 2) { throw "Unexpected exit code: $LASTEXITCODE" }
+          exit 0

@@ -1,0 +1,208 @@
+/// The messages between the window and a page.
+///
+/// A message is a `u32` length, then a kind byte and its fields. Numbers are little endian, and
+/// text starts with its `u32` length. Positions are in CSS pixels, sizes in screen pixels.
+namespace livepage
+
+pub const VERSION: u32 = 1
+pub const MAX_MESSAGE: u64 = 1_048_576
+
+@derive(Copy, Eq, Show) pub struct BadMessage {}
+
+@derive(Copy, Eq, Show) pub enum MouseKind { Move, Down, Up, Wheel, Leave }
+
+pub enum Command {
+    Hello(u32)
+    /// Screen pixels, how many of them make a CSS pixel, and whether to prefer dark pages.
+    Resize { width: u32, height: u32, scale: f32, dark: bool }
+    Go(str)
+    /// Steps through the history: -1 is back.
+    Travel(i32)
+    Reload
+    Stop
+    Mouse { kind: MouseKind, x: f32, y: f32, button: u8, buttons: u8, count: u8, mods: u8, dx: f32, dy: f32 }
+    Key { down: bool, repeat: bool, mods: u8, vk: u32, location: u8, key: str, code: str, text: str }
+    /// Text that no single key made: pasted, or composed in an input method.
+    Text(str)
+    /// The window has shown this picture and is done with the one before.
+    Shown(u8)
+    /// Asks for the selected text.
+    Copy
+    Quit
+}
+
+pub const SHIFT: u8 = 1
+pub const CTRL: u8 = 2
+pub const ALT: u8 = 4
+pub const META: u8 = 8
+
+struct Reader { at: u64 = 0 }
+
+fn take(b: [u8], mut r: Reader, n: u64) -> u64 fails { BadMessage } {
+    if n > b.len() - r.at { fail BadMessage {} }
+    let from = r.at
+    r.at += n
+    from
+}
+fn get_number(b: [u8], mut r: Reader, size: u64) -> u64 fails { BadMessage } {
+    let from = take(b, mut r, size)?
+    let n: u64 = 0
+    for i in 0..size { n = n | b[from + i].to_u64() << (i * 8) }
+    n
+}
+fn get_u8(b: [u8], mut r: Reader) -> u8 fails { BadMessage } { get_number(b, mut r, 1)?.to_u8() }
+fn get_u32(b: [u8], mut r: Reader) -> u32 fails { BadMessage } { get_number(b, mut r, 4)?.to_u32() }
+fn get_f32(b: [u8], mut r: Reader) -> f32 fails { BadMessage } {
+    let x = std.f32.from_bits(get_u32(b, mut r)?)
+    // Also refuses NaN, which no comparison accepts.
+    if x >= -1000000.0 && x <= 1000000.0 { x } else { fail BadMessage {} }
+}
+fn get_flag(b: [u8], mut r: Reader) -> bool fails { BadMessage } {
+    match get_u8(b, mut r)? { 0 => false, 1 => true, _ => fail BadMessage {} }
+}
+fn get_text(b: [u8], mut r: Reader) -> str fails { BadMessage } {
+    let n = get_number(b, mut r, 4)?
+    let from = take(b, mut r, n)?
+    std.text.from_utf8(b[from..from + n].to_vec()) catch { _ => fail BadMessage {} }
+}
+
+/// Reads one command, without its length.
+pub fn decode(b: [u8]) -> Command fails { BadMessage } {
+    let r = Reader {}
+    let c: Command = match get_u8(b, mut r)? {
+        0 => .Hello(get_u32(b, mut r)?)
+        1 => {
+            let width = get_u32(b, mut r)?
+            let height = get_u32(b, mut r)?
+            let scale = get_f32(b, mut r)?
+            if width == 0 || height == 0 || width > 16384 || height > 16384 || scale < 0.25 || scale > 8.0 { fail BadMessage {} }
+            .Resize { width, height, scale, dark: get_flag(b, mut r)? }
+        }
+        2 => .Go(get_text(b, mut r)?)
+        3 => .Travel(if get_flag(b, mut r)? { 1 } else { -1 })
+        4 => .Reload
+        5 => .Stop
+        6 => {
+            let kind: MouseKind = match get_u8(b, mut r)? { 0 => .Move, 1 => .Down, 2 => .Up, 3 => .Wheel, 4 => .Leave, _ => fail BadMessage {} }
+            let x = get_f32(b, mut r)?
+            let y = get_f32(b, mut r)?
+            let button = get_u8(b, mut r)?
+            let buttons = get_u8(b, mut r)?
+            let count = get_u8(b, mut r)?
+            let mods = get_u8(b, mut r)?
+            let dx = get_f32(b, mut r)?
+            .Mouse { kind, x, y, button, buttons, count, mods, dx, dy: get_f32(b, mut r)? }
+        }
+        7 => {
+            let down = get_flag(b, mut r)?
+            let repeat = get_flag(b, mut r)?
+            let mods = get_u8(b, mut r)?
+            let vk = get_u32(b, mut r)?
+            let location = get_u8(b, mut r)?
+            let key = get_text(b, mut r)?
+            let code = get_text(b, mut r)?
+            .Key { down, repeat, mods, vk, location, key, code, text: get_text(b, mut r)? }
+        }
+        8 => .Text(get_text(b, mut r)?)
+        9 => .Shown(get_u8(b, mut r)?)
+        10 => .Copy
+        11 => .Quit
+        _ => fail BadMessage {}
+    }
+    if r.at != b.len() { fail BadMessage {} }
+    move c
+}
+
+/// What the window's bars show about the page.
+@derive(Eq)
+pub struct Status {
+    pub url: str = ""
+    pub title: str = ""
+    pub loading: bool = false
+    pub back: bool = false
+    pub forward: bool = false
+    /// Why the page couldn't be loaded, "" when it could.
+    pub error: str = ""
+}
+
+fn put_text(mut o: std.bytes.Bytes, s: str) { o.push_u32_le(s.len().to_u32()); o.push_str(s) }
+fn put_flag(mut o: std.bytes.Bytes, b: bool) { o.push_byte(if b { 1 } else { 0 }) }
+
+/// Titles and addresses can be of any length; the window has no use for more than this.
+fn short(s: str) -> str {
+    if s.len() <= 65536 { return s.clone() }
+    let end: u64 = 65536
+    while !s.is_char_boundary(end) { end -= 1 }
+    s[..end].to_owned()
+}
+
+fn finish(mut o: std.bytes.Bytes) {
+    let n = (o.len() - 4).to_u32()
+    let head = o.slice_mut(0, 4)
+    head[0] = (n & 255).to_u8()
+    head[1] = (n >> 8 & 255).to_u8()
+    head[2] = (n >> 16 & 255).to_u8()
+    head[3] = (n >> 24).to_u8()
+}
+fn begin(mut o: std.bytes.Bytes, kind: u8) { o.clear(); o.push_u32_le(0); o.push_byte(kind) }
+
+pub fn say_hello(mut o: std.bytes.Bytes) { begin(mut o, 0); o.push_u32_le(VERSION); finish(mut o) }
+/// A finished picture in `slot`, and how long it took to paint.
+pub fn say_frame(mut o: std.bytes.Bytes, slot: u8, width: u32, height: u32, microseconds: u32) {
+    begin(mut o, 1)
+    o.push_byte(slot)
+    o.push_u32_le(width)
+    o.push_u32_le(height)
+    o.push_u32_le(microseconds)
+    finish(mut o)
+}
+pub fn say_status(mut o: std.bytes.Bytes, s: Status) {
+    begin(mut o, 2)
+    put_text(mut o, short(s.url))
+    put_text(mut o, short(s.title))
+    put_flag(mut o, s.loading)
+    put_flag(mut o, s.back)
+    put_flag(mut o, s.forward)
+    put_text(mut o, short(s.error))
+    finish(mut o)
+}
+/// The pointer's shape, as in CSS, and the address of the link under it.
+pub fn say_hover(mut o: std.bytes.Bytes, cursor: str, link: str) {
+    begin(mut o, 3)
+    put_text(mut o, short(cursor))
+    put_text(mut o, short(link))
+    finish(mut o)
+}
+/// The page wants this address in a new tab.
+pub fn say_open(mut o: std.bytes.Bytes, url: str) { begin(mut o, 4); put_text(mut o, short(url)); finish(mut o) }
+pub fn say_copied(mut o: std.bytes.Bytes, text: str) { begin(mut o, 5); put_text(mut o, short(text)); finish(mut o) }
+
+test "commands are read, and cut or padded ones are refused" {
+    let go: Vec<u8> = [2, 2, 0, 0, 0, 104, 105]
+    assert (try decode(go)) is .Ok(.Go(s)) && s == "hi"
+    for n in 0..go.len() { assert (try decode(go[0..n])).is_err() }
+    go.push(0)
+    assert (try decode(go)).is_err()
+    let size: Vec<u8> = [1, 128, 7, 0, 0, 56, 4, 0, 0, 0, 0, 192, 63, 0]
+    assert (try decode(size)) is .Ok(.Resize { width: 1920, height: 1080, dark: false, .. })
+    size[1] = 0
+    size[2] = 0
+    assert (try decode(size)).is_err()
+}
+
+test "random bytes never crash the reader" {
+    let rng = std.rand.seeded(2)
+    for _ in 0..20000 {
+        let n = rng.below(48)
+        let b: Vec<u8> = std.Vec.from_fn(n, { _ => (rng.next() & 255).to_u8() })
+        if n > 0 { b[0] = rng.below(13).to_u8() }
+        for i in 1..n { if rng.below(3) != 0 { b[i] = 0 } }
+        let _ = (try decode(b)).is_ok()
+    }
+}
+
+test "long titles are cut between characters" {
+    let long = "é".repeat(40000)
+    assert short(long).len() == 65536
+    assert short("title") == "title"
+}

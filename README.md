@@ -9,3 +9,9 @@ To build: **Actions** > **Build engine for Windows** > **Run workflow**. The pro
 Every version is pinned: the engine's commit, the Blood compiler's installer, and each action.
 
 Blood Browser is under the MIT licence, copyright Context.dev and Blood Browser contributors.
+
+## Live page
+
+`livepage/` is a small Blood program that keeps one page of the engine alive for a browser window. It takes mouse, keyboard and navigation messages over standard input, and paints into memory it shares with the window. `livepage/wire.blood` describes the messages. The "Build live page for Windows" workflow builds it.
+
+Parts of it follow Blood Browser's own remote control (`pkg/app/cdp_*.blood`), which has the MIT licence.
