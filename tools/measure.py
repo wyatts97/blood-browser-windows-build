@@ -36,8 +36,8 @@ MB = 1024 * 1024
 HELLO, RESIZE, GO, SHOWN, QUIT, VISIBLE, TIDY, ANSWER = 0, 1, 2, 9, 11, 12, 13, 17
 FRAME, STATUS, MEMORY, QUESTION = 1, 2, 6, 12
 
-# Filter lists for "--block", by the EasyList authors: https://easylist.to
-LISTS = [f"https://easylist.to/easylist/{name}.txt" for name in ("easylist", "easyprivacy")]
+# Filter lists for "--block", by the EasyList authors (https://easylist.to), from the copy that uBlock Origin publishes.
+LISTS = [f"https://ublockorigin.github.io/uAssets/thirdparties/{name}.txt" for name in ("easylist", "easyprivacy")]
 KINDS = ["other", "subdocument", "stylesheet", "script", "image", "font", "media", "xmlhttprequest"]
 questions = queue.Queue()
 
