@@ -75,6 +75,18 @@ jobs:
           cd out
           file livepage.exe
           sha256sum livepage.exe | tee SHA256SUMS.txt
+      - name: Keep the code before the last step
+        # For trying other settings of the C compiler without compiling everything again.
+        run: |
+          mkdir ir
+          tar -C "$RUNNER_TEMP" --zstd -cf ir/win-ir.tar.zst win-ir
+          ls -l ir
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: livepage-ir
+          path: ir/
+          compression-level: 0
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: livepage-windows-x64

@@ -1,0 +1,513 @@
+--- a/pkg/engine/js/builtins.blood
++++ b/pkg/engine/js/builtins.blood
+@@ -159,7 +159,18 @@
+                 let v = rt.arg(a, i)
+                 if v.is_nullish() { continue }
+                 let source = rt.to_object(v)?
++                let quick = simple_props(rt, source.ix()) != NIL
++                let shape = rt.shape_of(source.ix())
++                let at = 0u32
+                 for k in rt.own_keys(source.ix())? {
++                    // A setter of the target can change the source: then its shape is another one.
++                    if quick && rt.shape_of(source.ix()) == shape {
++                        let item = rt.val(rt.slot_at(source.ix(), shape, at))
++                        at += 1
++                        rt.set(o, k, item)?
++                        continue
++                    }
++                    quick = false
+                     if rt.get_own(source.ix(), k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+                         let item = rt.get(source, k)?
+                         rt.set(o, k, item)?
+@@ -196,7 +207,32 @@
+     rt.str("[object $name]")
+ }
+ 
++/// How many properties the object at `o` has when all are plain data under names and there is nothing else to list, or
++/// `NIL`. Property `i` is then in slot `i`, and reading or listing them runs no script.
++priv fn simple_props(rt: Runtime, o: u32) -> u32 {
++    if rt.kind_of(o) != CLASS_OBJECT || rt.heap[o] & HF_LAZY != 0 || rt.list_cap(rt.elems(o)) != 0 { return NIL }
++    let shape = rt.shape_of(o)
++    if rt.shapes[shape].flags & (SF_DICT | SF_INDEXES) != 0 { return NIL }
++    let n = rt.shapes[shape].count
++    for i in 0u32..n {
++        let p = rt.prop_at(shape, i)
++        if p.flags != PLAIN || p.slot != i || !(Key { bits: p.key }).is_string() { return NIL }
++    }
++    n
++}
++
+ priv fn object_list(mut rt: Runtime, o: Value, id: u32) -> Value fails { Throw } {
++    if id == 20 || id == 21 {
++        let n = simple_props(rt, o.ix())
++        if n != NIL {
++            let shape = rt.shape_of(o.ix())
++            let items: Vec<Value> = Vec.with_capacity(n.to_u64())
++            for i in 0u32..n {
++                items.push(if id == 20 { Value { bits: rt.prop_at(shape, i).key } } else { rt.val(rt.slot_at(o.ix(), shape, i)) })
++            }
++            return rt.new_array(items)
++        }
++    }
+     let result = if id == 18 { rt.new_object() } else { rt.new_array([]) }
+     for k in rt.own_keys(o.ix())? {
+         if id != 18 && k.is_symbol() != (id == 24) { continue }
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -804,8 +804,10 @@
+         }
+         .PatObject => {
+             b.emit(COERCIBLE, value, 0, 0)
++            // Only a rest element asks which names were taken.
++            let rest = u.tree.list(n.a).any({ x => u.tree.nodes[x].op is .PatRest })
+             let used = b.reg()
+-            b.emit(ARRAY, used, 0, 0)
++            if rest { b.emit(ARRAY, used, 0, 0) }
+             for x in u.tree.list(n.a) {
+                 let item = u.tree.nodes[x]
+                 let r = b.reg()
+@@ -813,18 +815,22 @@
+                     b.emit(UNPACK, r, value, used)
+                     pattern(mut b, u, item.a, r, init)
+                 } else {
++                    // A plain name is read like `value.name`, with a cached place.
++                    let name = u.tree.nodes[item.a]
++                    let named = name.op is .Str && !looks_like_index(u, name.a)
+                     let k = b.reg()
+-                    expr(mut b, u, item.a, k)
+-                    b.emit(TO_KEY, k, k, 0)
+-                    b.emit(APPEND, used, k, 0)
++                    if !named || rest { expr(mut b, u, item.a, k); b.emit(TO_KEY, k, k, 0) }
++                    if rest { b.emit(APPEND, used, k, 0) }
++                    let op = if named { GET } else { INDEX }
++                    if named { k = b.site(Value { bits: u.keys[name.a].bits }) }
+                     let prop = u.tree.nodes[item.b]
+                     let target = if prop.op is .PatDefault { prop.a } else { item.b }
+                     if u.tree.nodes[target].op is .PatArray | .PatObject {
+-                        b.emit(INDEX, r, value, k)
++                        b.emit(op, r, value, k)
+                         pattern(mut b, u, item.b, r, init)
+                     } else {
+                         let p = place(mut b, u, target)
+-                        b.emit(INDEX, r, value, k)
++                        b.emit(op, r, value, k)
+                         if prop.op is .PatDefault {
+                             let j = b.jump(JDEF, r)
+                             expr(mut b, u, prop.b, r)
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -1381,6 +1381,17 @@
+ priv fn copy_properties(mut rt: Runtime, dst: Value, src: Value, omit: Value) fails { Throw } {
+     if src.is_nullish() && omit.is_undefined() { return }
+     let o = rt.to_object(src)?
++    let n = if omit.is_undefined() { simple_props(rt, o.ix()) } else { NIL }
++    if n != NIL {
++        let shape = rt.shape_of(o.ix())
++        let fresh = simple_props(rt, dst.ix()) == 0
++        for i in 0u32..n {
++            let k = Key { bits: rt.prop_at(shape, i).key }
++            let v = rt.val(rt.slot_at(o.ix(), shape, i))
++            if fresh { rt.add_prop(dst.ix(), k, PLAIN, v) } else { rt.create(dst, k, v)? }
++        }
++        return
++    }
+     for k in rt.own_keys(o.ix())? {
+         let skip = false
+         if omit.is_object() {
+--- a/pkg/engine/web/dom_mutate.blood
++++ b/pkg/engine/web/dom_mutate.blood
+@@ -212,7 +212,7 @@
+     }
+ }
+ 
+-priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
++priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, last: bool = true) {
+     if registry_of(rt.host, n) == NO_SLOT && template_content(rt.host, rt.host.doc.root_of(n)) { left_template(mut rt.host, n) }
+     let parent = rt.host.doc.at(n).parent
+     if parent.is_none() { return }
+@@ -232,7 +232,7 @@
+         transient_watches(mut rt, n, parent)
+         if record { record_children(mut rt, parent, [], [n], prev, next) }
+     }
+-    rt.host.after_removal()
++    if last { rt.host.after_removal() }
+     if rt.host.view.base_node.is_some() && !rt.host.doc.is_connected(rt.host.view.base_node) { find_base(mut rt.host) }
+     if rt.host.doc.is_element(n, base.atom.SOURCE) { rt.host.sources_changed(parent); queue_images(mut rt) }
+     if rt.host.doc.is_element(n, base.atom.IMG) { image_left(mut rt.host, n, parent); queue_images(mut rt) }
+@@ -284,8 +284,10 @@
+     while rt.host.doc.at(parent).first.is_some() {
+         let c = rt.host.doc.at(parent).first
+         out.push(c)
+-        take_out(mut rt, c, false)
++        // What looks at the whole page after a removal does it once, unless scripts run in between.
++        take_out(mut rt, c, false, rt.host.dom.custom.active())
+     }
++    if !out.is_empty() { rt.host.after_removal() }
+     out
+ }
+ 
+--- a/pkg/engine/web/dom_observe.blood
++++ b/pkg/engine/web/dom_observe.blood
+@@ -65,9 +65,9 @@
+     }
+     for i in 0..rt.host.dom.watched.len() {
+         let x: view Watch = rt.host.dom.watched[i]
+-        if x.on != target || x.observer != this || x.source.is_some() { continue }
++        if x.on != target || x.observer != this { continue }
+         rt.host.dom.watched[i] = move w
+-        rt.host.dom.watched.retain { t => !(t.observer == this && t.source == target) }
++        end_passing(mut rt.host, this, target)
+         return
+     }
+     rt.host.dom.watched.push(move w)
+@@ -84,6 +84,7 @@
+     let gone: Vec<base.NodeId> = []
+     for w in rt.host.dom.watched { if w.observer == this { gone.push(w.on) } }
+     rt.host.dom.watched.retain { w => w.observer != this }
++    end_passing(mut rt.host, this, base.NO_NODE)
+     for n in gone { unflag(mut rt.host, n) }
+     if rt.host.dom.watched.is_empty() { rt.host.view.scripts.watch_parser = false }
+     let _ = std.mem.take(mut rt.host.slots.mutation_observer.at[this.ix].queue)
+@@ -94,10 +95,24 @@
+ }
+ 
+ priv fn unflag(mut h: Host, n: base.NodeId) {
++    if h.dom.passing.contains(n.ix) { return }
+     for w in h.dom.watched { if w.on == n { return } }
+     h.doc.nodes[n.ix].flags &= ~dom.F_WATCHED
+ }
+ 
++/// The transient watches of `observer` end: all, or those that continue its watch on `source`.
++priv fn end_passing(mut h: Host, observer: Handle, source: base.NodeId) {
++    if h.dom.passing.is_empty() { return }
++    let all = source.is_none()
++    let nodes: Vec<u32> = []
++    h.dom.passing.for_each { n, l => if l.any({ w => w.observer == observer && (all || w.source == source) }) { nodes.push(n) } }
++    for n in nodes {
++        let .Some(l) = h.dom.passing.remove(n) else { continue }
++        l.retain { w => w.observer != observer || !(all || w.source == source) }
++        if l.is_empty() { unflag(mut h, base.NodeId { ix: n }) } else { h.dom.passing.insert(n, move l) }
++    }
++}
++
+ pub fn MutationObserver_take_records(mut rt: js.Runtime, this: Handle) -> Vec<Handle> {
+     std.mem.take(mut rt.host.slots.mutation_observer.at[this.ix].queue)
+ }
+@@ -107,26 +122,33 @@
+ @derive(Copy)
+ priv struct Interested { observer: Handle, old: bool }
+ 
++/// Add the observer of `w`, a watch on the changed node (`own`) or on one around it, if it wants to hear of the change.
++priv fn add_interested(mut out: Vec<Interested>, h: Host, w: Watch, own: bool, kind: u8, name: base.Atom, plain: bool) {
++    if !own && !w.subtree { return }
++    let wants = match kind { REC_CHILDREN => w.children, REC_ATTR => w.attributes, _ => w.text }
++    if !wants { return }
++    if kind == REC_ATTR && w.filtered && (!plain || !w.filter.contains(h.doc.atoms.text(name))) { return }
++    let old = if kind == REC_ATTR { w.old_attr } else { kind == REC_TEXT && w.old_text }
++    for i in 0..out.len() {
++        if out[i].observer == w.observer {
++            if old { out[i].old = true }
++            return
++        }
++    }
++    out.push(Interested { observer: w.observer, old })
++}
++
+ /// The observers that want to hear of a change at `target`, each once.
+ priv fn interested(h: Host, target: base.NodeId, kind: u8, name: base.Atom, plain: bool) -> Vec<Interested> {
+     let out: Vec<Interested> = []
+     let at = target
+     while at.is_some() {
+         if h.doc.nodes[at.ix].flags & dom.F_WATCHED != 0 {
+-            for w in h.dom.watched {
+-                if w.on != at || (at != target && !w.subtree) { continue }
+-                let wants = match kind { REC_CHILDREN => w.children, REC_ATTR => w.attributes, _ => w.text }
+-                if !wants { continue }
+-                if kind == REC_ATTR && w.filtered && (!plain || !w.filter.contains(h.doc.atoms.text(name))) { continue }
+-                let old = if kind == REC_ATTR { w.old_attr } else { kind == REC_TEXT && w.old_text }
+-                let known = false
+-                for i in 0..out.len() {
+-                    if out[i].observer == w.observer {
+-                        known = true
+-                        if old { out[i].old = true }
+-                    }
+-                }
+-                if !known { out.push(Interested { observer: w.observer, old }) }
++            for i in 0..h.dom.watched.len() {
++                if h.dom.watched[i].on == at { add_interested(mut out, h, h.dom.watched[i], at == target, kind, name, plain) }
++            }
++            if h.dom.passing.get_view(at.ix) is .Some(l) {
++                for i in 0..l.len() { add_interested(mut out, h, l[i], at == target, kind, name, plain) }
+             }
+         }
+         at = h.doc.nodes[at.ix].parent
+@@ -194,9 +216,17 @@
+                 if w.on != at || !w.subtree { continue }
+                 let c = w.clone()
+                 c.on = n
+-                c.source = if w.source.is_some() { w.source } else { at }
++                c.source = at
+                 made.push(move c)
+             }
++            if rt.host.dom.passing.get_view(at.ix) is .Some(l) {
++                for i in 0..l.len() {
++                    if !l[i].subtree { continue }
++                    let c = l[i].clone()
++                    c.on = n
++                    made.push(move c)
++                }
++            }
+         }
+         at = rt.host.doc.nodes[at.ix].parent
+     }
+@@ -204,7 +234,10 @@
+     rt.host.doc.nodes[n.ix].flags |= dom.F_WATCHED
+     // They end with the next microtask, whether or not anything is recorded.
+     for w in made { if !rt.host.dom.notify.contains(w.observer) { rt.host.dom.notify.push(w.observer) } }
+-    rt.host.dom.watched.append_move(move made)
++    if rt.host.dom.passing.remove(n.ix) is .Some(l) {
++        l.append_move(move made)
++        rt.host.dom.passing.insert(n.ix, move l)
++    } else { rt.host.dom.passing.insert(n.ix, move made) }
+     queue_notify(mut rt)
+ }
+ 
+@@ -216,12 +249,7 @@
+     let signals = std.mem.take(mut rt.host.dom.signals)
+     for o in list {
+         let records = std.mem.take(mut rt.host.slots.mutation_observer.at[o.ix].queue)
+-        let ended: Vec<base.NodeId> = []
+-        for w in rt.host.dom.watched { if w.observer == o && w.source.is_some() { ended.push(w.on) } }
+-        if !ended.is_empty() {
+-            rt.host.dom.watched.retain { w => !(w.observer == o && w.source.is_some()) }
+-            for n in ended { unflag(mut rt.host, n) }
+-        }
++        end_passing(mut rt.host, o, base.NO_NODE)
+         if records.is_empty() { continue }
+         let items: Vec<js.Value> = Vec.with_capacity(records.len())
+         for r in records {
+--- a/pkg/engine/web/dom_state.blood
++++ b/pkg/engine/web/dom_state.blood
+@@ -15,6 +15,8 @@
+ 
+     /// Mutation observers (dom_observe.blood): registrations, and what waits for the microtask.
+     priv watched: Vec<Watch> = []
++    /// The transient ones, by the removed node they are on. A page can remove thousands in one task.
++    priv passing: Map<u32, Vec<Watch>> = Map.new()
+     priv notify: Vec<Handle> = []
+     priv signals: Vec<base.NodeId> = []
+     priv notify_queued: bool = false
+--- a/pkg/engine/web/event_dispatch.blood
++++ b/pkg/engine/web/event_dispatch.blood
+@@ -243,7 +243,8 @@
+                 }
+             }
+             // The browser called, not a script: promises go on before the next listener hears of it.
+-            if rt.host.events.quiet == 0 && rt.frames.is_empty() && rt.next_job == 0 && !rt.jobs.is_empty() {
++            // The script can also be one of another document, which has its own frames.
++            if rt.host.events.quiet == 0 && rt.host.html_api.bridge.depth == 0 && rt.frames.is_empty() && rt.next_job == 0 && !rt.jobs.is_empty() {
+                 timed_jobs(mut rt) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
+             }
+         }
+--- a/pkg/engine/web/frame_batch_tests.blood
++++ b/pkg/engine/web/frame_batch_tests.blood
+@@ -0,0 +1,66 @@
++/// Work a page saves up in promises, watches on removed nodes, and plain objects.
++namespace web
++
++test "promises of a frame run once, after the script that clicked in it" {
++    let p = input_page("<iframe></iframe>")?
++    defer p.close()
++    assert p.evaluate("""
++        var w=document.querySelector('iframe').contentWindow, b=w.document.createElement('button');
++        w.eval('var runs=0, waiting=false; function later(){if(!waiting){waiting=true;Promise.resolve().then(()=>{waiting=false;runs++})}}');
++        b.addEventListener('click',w.later);
++        for (let i=0;i<100;i++) b.click();
++        w.runs
++        """)? == "0"
++    assert p.evaluate("w.runs")? == "1"
++    assert p.evaluate("for (let i=0;i<5;i++) b.click(); w.runs")? == "1"
++    assert p.evaluate("w.runs")? == "2"
++}
++
++test "a removed subtree stays watched until the observers were told" {
++    let p = input_page("<ul><li><b>1</b></li><li>2</li></ul>")?
++    defer p.close()
++    assert p.evaluate("""
++        var list=document.querySelector('ul'), gone=list.firstChild, seen=[];
++        var o=new MutationObserver(r=>{for(const x of r)seen.push(x.type+':'+x.target.nodeName)});
++        o.observe(list,{childList:true,attributes:true,subtree:true});
++        list.innerHTML='';
++        gone.firstChild.setAttribute('a','1');
++        gone.firstChild.remove();
++        0
++        """)? == "0"
++    assert p.evaluate("seen.join()")? == "\"childList:UL,attributes:B,childList:LI\""
++    assert p.evaluate("gone.setAttribute('a','2'); 0")? == "0"
++    assert p.evaluate("seen.length")? == "3"
++    assert p.evaluate("list.append(gone); gone.remove(); o.disconnect(); gone.setAttribute('a','3'); 0")? == "0"
++    assert p.evaluate("seen.length")? == "3"
++}
++
++test "replacing a list again and again while it is watched stays quick" {
++    let p = input_page("<ul></ul>")?
++    defer p.close()
++    assert p.evaluate("""
++        var list=document.querySelector('ul'), items='<li>x</li>'.repeat(100), n=0;
++        new MutationObserver(r=>{n+=r.length}).observe(document.body,{childList:true,subtree:true});
++        for (let i=0;i<100;i++) list.innerHTML=items;
++        0
++        """)? == "0"
++    assert p.evaluate("n")? == "100"
++}
++
++test "plain objects and all others are copied, listed and taken apart alike" {
++    let p = input_page("")?
++    defer p.close()
++    assert p.evaluate("""
++        var calls=0, plain={b:1,a:2}, got={get x(){calls++;return 5},y:6}, mixed={z:1,2:'two',1:'one'};
++        var hidden=Object.defineProperty({p:1},'q',{value:2}), sym={[Symbol.iterator]:1,s:1};
++        var show=o=>JSON.stringify(o)+Object.keys(o)+'/'+Object.values(o);
++        [show({...plain}),show({a:0,...plain,c:3}),show({...got}),show({...mixed}),show({...hidden}),
++         show({...sym})+Object.getOwnPropertySymbols({...sym}).length,show({...'hi'}),show({...null}),calls].join(' ')
++        """)? == "\"{\\\"b\\\":1,\\\"a\\\":2}b,a/1,2 {\\\"a\\\":2,\\\"b\\\":1,\\\"c\\\":3}a,b,c/2,1,3 {\\\"x\\\":5,\\\"y\\\":6}x,y/5,6 {\\\"1\\\":\\\"one\\\",\\\"2\\\":\\\"two\\\",\\\"z\\\":1}1,2,z/one,two,1 {\\\"p\\\":1}p/1 {\\\"s\\\":1}s/11 {\\\"0\\\":\\\"h\\\",\\\"1\\\":\\\"i\\\"}0,1/h,i {}/ 1\""
++    assert p.evaluate("""
++        var from={a:1,b:2,c:3}, to={set a(v){delete from.b; from.d=4}};
++        Object.assign(to,from);
++        var {a,...rest}={a:1,b:2,c:3}, {length,[('x')]:none='d',0:first}='str', {k:{l=7}={}}={};
++        [Object.keys(to),Object.keys(rest),length,none,first,l].join(' ')
++        """)? == "\"a,c b,c 3 d s 7\""
++}
+--- a/pkg/engine/web/host.blood
++++ b/pkg/engine/web/host.blood
+@@ -448,6 +448,8 @@
+     pub tops: Vec<Top> = []
+     /// How many documents there will be when old ones are looked for again.
+     pub sweep_at: u32 = 32
++    /// How many there were when memory was last looked at for that.
++    pub swept: u32 = 0
+     /// The session history of each window, by context, and the journeys to make in them.
+     priv journals: Map<u32, Journal> = Map.new()
+     /// By browsing context: how its document came, and what the next one is to have as its state.
+--- a/pkg/engine/web/host_lend.blood
++++ b/pkg/engine/web/host_lend.blood
+@@ -24,6 +24,7 @@
+     std.mem.swap(mut a.parked, mut b.parked)
+     std.mem.swap(mut a.tops, mut b.tops)
+     std.mem.swap(mut a.sweep_at, mut b.sweep_at)
++    std.mem.swap(mut a.swept, mut b.swept)
+     std.mem.swap(mut a.journals, mut b.journals)
+     std.mem.swap(mut a.came, mut b.came)
+     std.mem.swap(mut a.carry, mut b.carry)
+--- a/pkg/engine/web/html_heap.blood
++++ b/pkg/engine/web/html_heap.blood
+@@ -148,8 +148,11 @@
+ priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
+     ask_frame(mut rt)
+     rt.no_gc -= 1
+-    // Promises settled there go on in a task of that document: this one that does nothing else.
+-    if rt.next_job < rt.jobs.len() && rt.host.html_api.bridge.depth == 1 { rt.host.schedule(.Details, NO_SLOT, 0, false) }
++    // Promises settled there go on once the calling script has ended, before anything else happens.
++    if rt.next_job < rt.jobs.len() && !rt.host.scheduler.owed.contains(rt.host.at) {
++        rt.host.scheduler.owed.push(rt.host.at)
++        rt.host.schedule(.Microtask, NO_SLOT, 0, false)
++    }
+     rt.depth = back.depth
+     peer_switch(mut rt, back.doc, back.pos)
+     rt.host.html_api.bridge.depth -= 1
+--- a/pkg/engine/web/loader_scripts.blood
++++ b/pkg/engine/web/loader_scripts.blood
+@@ -222,7 +222,7 @@
+     // Yield to the page deadline even when sweeping keeps the live count low.
+     let stop = p.host.documents().saturating_add(MAX_FRAME_DEPTH)
+     while doc < p.host.documents() && doc < stop {
+-        if p.host.documents() >= p.host.sweep_at { sweep_documents(mut p) }
++        if sweep_due(mut p.host) { sweep_documents(mut p) }
+         p.host.enter(doc)
+         doc += 1
+         if p.host.view.retired || p.host.view.phase is .Failed | .Requested | .Empty { continue }
+--- a/pkg/engine/web/page_runtime.blood
++++ b/pkg/engine/web/page_runtime.blood
+@@ -51,6 +51,7 @@
+     h.note("a frame took too long, its scripts were stopped")
+     h.scheduler.alarms.retain { a => a.doc != doc }
+     h.scheduler.micro.retain { m => m.0 != doc }
++    h.scheduler.owed.retain { d => d != doc }
+ }
+ 
+ /// Drain a promise checkpoint and, only for opt-in timings, attribute its inclusive
+--- a/pkg/engine/web/page_settle.blood
++++ b/pkg/engine/web/page_settle.blood
+@@ -18,6 +18,7 @@
+     h.note("page did not settle")
+     h.scheduler.alarms.clear()
+     h.scheduler.micro.clear()
++    h.scheduler.owed.clear()
+ }
+ 
+ /// Time is up while the document was still being read, usually because its first scripts took so long. Take in what the
+--- a/pkg/engine/web/page_tasks.blood
++++ b/pkg/engine/web/page_tasks.blood
+@@ -53,6 +53,8 @@
+ pub struct Scheduler {
+     priv alarms: Vec<Alarm> = []
+     priv micro: Vec<(u32, u32)> = []
++    /// Documents whose promises wait in `micro`, each once.
++    priv owed: Vec<u32> = []
+     priv next: u32 = 0
+     priv epoch: u64 = 0
+     /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
+@@ -284,11 +286,18 @@
+     while i < p.host.scheduler.micro.len() {
+         if i >= 100_000 || now() >= p.host.deadline {
+             p.host.note("microtask limit")
++            // The promises of other documents aren't lost: they get a task of their own.
++            for doc in std.mem.take(mut p.host.scheduler.owed) {
++                p.host.enter(doc)
++                p.host.schedule(.Details, NO_SLOT, 0, false)
++            }
+             break
+         }
+         let m = p.host.scheduler.micro[i]
+         p.host.enter(m.0)
+-        let job = Task.Callback { kind: .Microtask, handle: m.1, stamp_ms: 0.0 }
++        // Without a callback it's a task that does nothing itself: the promises of its document run at its end.
++        if m.1 == NO_SLOT { p.host.scheduler.owed.retain { d => d != m.0 } }
++        let job = Task.Callback { kind: if m.1 == NO_SLOT { .Details } else { .Microtask }, handle: m.1, stamp_ms: 0.0 }
+         let _ = dispatch(mut p, move job)
+         i += 1
+     }
+--- a/pkg/engine/web/win_popup.blood
++++ b/pkg/engine/web/win_popup.blood
+@@ -448,6 +448,21 @@
+ /// How many retired documents keep everything, for scripts that still hold something of theirs.
+ priv const KEEP_RETIRED: u64 = 8
+ 
++/// How many can stay with the memory this process has left: heavy frames reach the limit long before there are many.
++priv fn keep_retired(h: Host) -> u64 {
++    let size = std.perf.rss_bytes() ?? 0
++    if size > h.o.memory_limit / 2 { 0 } else if size > h.o.memory_limit / 4 { 2 } else { KEEP_RETIRED }
++}
++
++/// Whether to look for old documents: there are many, or there is a new one and memory is short.
++pub fn sweep_due(mut h: Host) -> bool {
++    let n = h.documents()
++    if n >= h.sweep_at { return true }
++    if n == h.swept { return false }
++    h.swept = n
++    keep_retired(h) != KEEP_RETIRED
++}
++
+ /// Whether there are too many documents for another.
+ pub fn Host.crowded(h: Host) -> bool {
+     if h.documents() <= MAX_FRAMES { return false }
+@@ -473,7 +488,8 @@
+             retired.push(d)
+         }
+     }
+-    if retired.len() > KEEP_RETIRED { for i in 0..retired.len() - KEEP_RETIRED { hollow(mut p, retired[i]) } }
++    let keep = keep_retired(p.host)
++    if retired.len() > keep { for i in 0..retired.len() - keep { hollow(mut p, retired[i]) } }
+     p.host.sweep_at = if deferred { 0 } else { p.host.documents() + 12 }
+ }
+ 
