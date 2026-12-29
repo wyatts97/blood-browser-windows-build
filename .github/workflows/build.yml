@@ -22,6 +22,8 @@ jobs:
           repository: context-dot-dev/blood-browser
           ref: ${{ env.ENGINE_COMMIT }}
           persist-credentials: false
+      - name: Stamp the release version, as upstream's release does
+        run: node packaging/version.mjs stamp "$ENGINE_VERSION"
       - name: Install the build tools
         run: |
           sudo apt-get update -qq
