@@ -1,0 +1,148 @@
+"""Where a live page's memory goes, on Windows: measure.py LIVEPAGE_EXE [ADDRESS ...]
+
+Opens every address at once, each in a page process of its own, as a browser with that many tabs
+does. Only the first is on screen, so only its pictures are taken.
+"""
+
+import ctypes
+import mmap
+import os
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+
+import psutil
+
+SITES = [
+    "about:blank",
+    "https://en.wikipedia.org/wiki/Web_browser",
+    "https://news.ycombinator.com/",
+    "https://www.bbc.com/news",
+    "https://github.com/rust-lang/rust",
+    "https://www.rust-lang.org/",
+    "https://developer.mozilla.org/en-US/docs/Web",
+    "https://www.nasa.gov/",
+    "https://www.gutenberg.org/",
+    "https://archive.org/",
+]
+PICTURES = 3840 * 2160 * 4 * 2
+MB = 1024 * 1024
+HELLO, RESIZE, GO, SHOWN, QUIT = 0, 1, 2, 9, 11
+FRAME, STATUS = 1, 2
+
+
+class Region(ctypes.Structure):
+    _fields_ = [
+        ("base", ctypes.c_uint64),
+        ("allocation", ctypes.c_uint64),
+        ("first_protect", ctypes.c_uint32),
+        ("partition", ctypes.c_uint32),
+        ("size", ctypes.c_uint64),
+        ("state", ctypes.c_uint32),
+        ("protect", ctypes.c_uint32),
+        ("type", ctypes.c_uint32),
+        ("padding", ctypes.c_uint32),
+    ]
+
+
+def allocations(pid):
+    """Committed private bytes of each allocation."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.VirtualQueryEx.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t]
+    kernel.VirtualQueryEx.restype = ctypes.c_size_t
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    process = kernel.OpenProcess(0x0410, False, pid)
+    region, at, found = Region(), 0, Counter()
+    while kernel.VirtualQueryEx(process, at, ctypes.byref(region), ctypes.sizeof(region)):
+        if region.state == 0x1000 and region.type == 0x20000:
+            found[region.allocation] += region.size
+        at = region.base + region.size
+    kernel.CloseHandle(process)
+    return found
+
+
+def text(value):
+    data = value.encode()
+    return struct.pack("<I", len(data)) + data
+
+
+class Page:
+    def __init__(self, program, number, address, shown):
+        self.address, self.shown = address, shown
+        self.title, self.loading, self.frames = "", True, 0
+        name = f"livepage-measure-{os.getpid()}-{number}"
+        self.memory = mmap.mmap(-1, PICTURES, tagname=name)
+        self.process = subprocess.Popen(
+            [program, name, str(PICTURES)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self.send(HELLO, struct.pack("<I", 1))
+        self.send(RESIZE, struct.pack("<IIfB", 1280, 720, 1.0, 0))
+        if address != "about:blank":
+            self.send(GO, text(address))
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def send(self, kind, body=b""):
+        self.process.stdin.write(struct.pack("<IB", len(body) + 1, kind) + body)
+        self.process.stdin.flush()
+
+    def read(self):
+        out = self.process.stdout
+        while head := out.read(4):
+            body = out.read(struct.unpack("<I", head)[0])
+            if body[0] == FRAME:
+                self.frames += 1
+                if self.shown:
+                    self.send(SHOWN, body[1:2])
+            elif body[0] == STATUS:
+                at, texts = 1, []
+                for _ in range(2):
+                    size = struct.unpack_from("<I", body, at)[0]
+                    texts.append(body[at + 4 : at + 4 + size].decode())
+                    at += 4 + size
+                self.title, self.loading = texts[1], bool(body[at])
+
+    def private(self):
+        return psutil.Process(self.process.pid).memory_info().private
+
+
+def main():
+    program = os.path.abspath(sys.argv[1])
+    sites = sys.argv[2:] or SITES
+    pages = [Page(program, n, site, n == 1) for n, site in enumerate(sites)]
+    started = time.time()
+    print("Private MB of each page over time:")
+    for moment in (2, 5, 10, 25):
+        time.sleep(max(0, started + moment - time.time()))
+        sizes = [page.private() / MB for page in pages]
+        print(f"{moment:3} s  " + " ".join(f"{size:5.0f}" for size in sizes) + f"   total {sum(sizes):.0f}")
+    before = [psutil.Process(p.process.pid).cpu_times() for p in pages]
+    time.sleep(5)
+    after = [psutil.Process(p.process.pid).cpu_times() for p in pages]
+    for page, a, b in zip(pages, before, after):
+        info = psutil.Process(page.process.pid).memory_info()
+        busy = (b.user + b.system - a.user - a.system) / 5 * 100
+        found = allocations(page.process.pid)
+        big = sorted((size for size in found.values() if size >= MB), reverse=True)
+        small = sum(size for size in found.values() if size < MB)
+        helpers = sum(c.memory_info().private for c in psutil.Process(page.process.pid).children())
+        print(
+            f'\n{page.address}  "{page.title}"{" still loading" if page.loading else ""}\n'
+            f"  private {info.private / MB:.0f} MB, in memory {info.rss / MB:.0f} MB, peak {info.peak_wset / MB:.0f} MB, "
+            f"console helper {helpers / MB:.0f} MB, {page.frames} pictures, {busy:.0f}% of a processor at rest\n"
+            f"  allocations: {sum(big) / MB:.0f} MB in {len(big)} of 1 MB or more, {small / MB:.0f} MB in smaller ones\n"
+            f"  largest: " + " ".join(f"{size / MB:.1f}" for size in big[:16])
+        )
+    for page in pages:
+        page.send(QUIT)
+    for page in pages:
+        page.process.wait(10)
+
+
+main()
