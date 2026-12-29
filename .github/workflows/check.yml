@@ -17,10 +17,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: with-webgl, last: 7, what: "livepage", more: 'Dep { name: "webgl" },' }
-          - { name: with-all, last: 7, what: "livepage", more: 'Dep { name: "webgl" }, Dep { name: "css" }, Dep { name: "layout" }, Dep { name: "fonts" }, Dep { name: "html" }, Dep { name: "unorm" }, Dep { name: "webcrypto" }, Dep { name: "vp8" },' }
-          - { name: six-page, last: 6, what: "livepage", more: "" }
-          - { name: seven-app, last: 7, what: "app engine", more: "" }
+          - { name: as-is, edit: "true" }
+          - { name: no-defer, edit: "sed -i 's/^    defer { rt.draining = false }$//' pkg/engine/js/promise.blood" }
+          - { name: no-owed-call, edit: "sed -i 's/web.run_owed(mut rt, j.a.as_int().to_u32()); //' pkg/engine/js/promise.blood" }
+          - { name: no-retain, edit: "sed -i 's/owed.retain { d => d != [a-z0-9.]* }/owed.clear()/' pkg/engine/web/*.blood" }
+          - { name: no-throw-pattern, edit: "sed -i 's/catch { js.Throw { .. } => { return } }/catch { _ => { return } }/' pkg/engine/web/html_heap.blood" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -33,10 +34,9 @@ jobs:
       - name: Add changes
         run: |
           cp -r own/livepage pkg/livepage
-          for change in $(ls own/patches/*.patch | head -${{ matrix.last }}); do patch -p1 --fuzz=0 < "$change"; done
+          for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
           rm -rf own
-          sed -i 's/Dep { name: "base" }/${{ matrix.more }} &/' pkg/livepage/package.blood
-          cat pkg/livepage/package.blood
+          ${{ matrix.edit }}
       - name: Install the compiler
         run: |
           packaging/ci/provision-compiler-memory.sh
@@ -49,5 +49,5 @@ jobs:
       - name: Check
         run: |
           blood pkg fetch
-          for w in ${{ matrix.what }}; do echo "== $w"; blood check $w 2>&1 | tail -30 || true; done
-          ls pkg
+          blood check livepage --all-errors 2>&1 | tee all.txt | head -150
+          cut -c1-60 all.txt | sort | uniq -c | sort -rn | head -20

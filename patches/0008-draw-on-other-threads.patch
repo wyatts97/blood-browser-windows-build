@@ -1,0 +1,1775 @@
+--- a/pkg/engine/web/canvas_context.blood
++++ b/pkg/engine/web/canvas_context.blood
+@@ -6,6 +6,10 @@ pub struct CanvasBook {
+     priv placeholders: Map<u64, Handle> = Map.new()
+     priv nodes: Map<u64, Ref> = Map.new()
+     priv pictures: Map<u64, u32> = Map.new()
++    /// What `edits` was, plus one, when the picture was made.
++    priv shown: Map<u64, u64> = Map.new()
++    /// How many pictures were made.
++    pub changes: u64 = 0
+     /// Files that scripts drew lately, decoded. An animation draws the same few every frame.
+     priv decoded: Vec<DecodedPicture> = []
+     priv draws: u64 = 0
+@@ -60,6 +64,8 @@ pub struct OffscreenCanvas {
+ 
+ priv struct Drawing {
+     gl: Vec<GLDrawing> = []
++    /// Grows with whatever could change the pixels.
++    edits: u64 = 0
+     tainted: bool = false
+     surface: raster.Canvas = raster.Canvas.new(0, 0)
+     state: Pen = Pen {}
+@@ -128,10 +134,13 @@ priv fn cv_slots(slots: Slots, r: Ref) -> view Drawing from { slots } {
+ 
+ priv fn edit_cv(mut s: Slots, r: Ref, f: (mut Drawing) -> ()) {
+     if r.cls == CLS_IMAGE_BITMAP_RENDERING_CONTEXT {
++        s.image_bitmap_rendering_context.at[r.ix].ctx.edits += 1
+         f(mut s.image_bitmap_rendering_context.at[r.ix].ctx)
+     } else if r.cls == CLS_CANVAS_RENDERING_CONTEXT2_D {
++        s.canvas_rendering_context2_d.at[r.ix].ctx.edits += 1
+         f(mut s.canvas_rendering_context2_d.at[r.ix].ctx)
+     } else {
++        s.offscreen_canvas_rendering_context2_d.at[r.ix].ctx.edits += 1
+         f(mut s.offscreen_canvas_rendering_context2_d.at[r.ix].ctx)
+     }
+ }
+@@ -369,10 +378,17 @@ priv fn cv_prepare(mut p: Page) {
+         let .Some(r) = p.host.canvases.nodes.lookup(k) else { continue }
+         let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
+         if realm >= p.runtimes.len_linear() { continue }
+-        let picture = paint.Picture.Pixels(cv_srgb(cv(p.runtimes[realm], r)))
+-        if p.host.canvases.pictures.lookup(k) is .Some(i) && i < p.host.pictures.items.len() {
+-            p.host.pictures.items[i] = move picture
++        // Copying a canvas that nobody drew on since costs as much as drawing it.
++        let edits = cv(p.runtimes[realm], r).edits + 1
++        let had = p.host.canvases.pictures.lookup(k)
++        if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { continue }
++        p.host.canvases.shown.insert(k, edits)
++        p.host.canvases.changes += 1
++        let map = cv_srgb(cv(p.runtimes[realm], r))
++        if had is .Some(i) && i < p.host.pictures.items.len() {
++            p.host.pictures.repaint(i, move map)
+         } else {
++            let picture = paint.Picture.Pixels(move map)
+             let at = p.host.pictures.items.len().to_u32()
+             p.host.pictures.items.push(move picture)
+             p.host.canvases.pictures.insert(k,at)
+--- a/pkg/engine/web/canvas_images.blood
++++ b/pkg/engine/web/canvas_images.blood
+@@ -168,6 +168,7 @@ pub fn ImageBitmapRenderingContext_transfer_from_image_bitmap(mut rt: js.Runtime
+     let b = std.mem.replace(mut rt.host.slots.image_bitmap.at[bitmap.ix], ImageBitmap {})
+     rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.settings.color_space = b.space
+     rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.tainted = b.tainted
++    rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.edits += 1
+     rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.surface = raster.Canvas.over(move b.bm)
+ }
+ 
+--- a/pkg/engine/web/event_target.blood
++++ b/pkg/engine/web/event_target.blood
+@@ -120,6 +120,12 @@ pub fn EventTarget_add_event_listener(mut rt: js.Runtime, this: Ref, name: str,
+     } else { l.capture = rt.truthy(options) }
+     if callback.is_nullish() { return }
+     sync_handler(mut rt, this, name)
++    if name == "wheel" || name == "mousewheel" { rt.host.view.wheel_heard = true }
++    if !l.passive && (name == "wheel" || name == "mousewheel") {
++        // A window that scrolls by itself has to ask first.
++        if default_passive(rt.host.doc, this, name) { rt.host.view.wheel_kept = true }
++        else if this.as_node().is_some() && !rt.host.view.wheel_nodes.contains(this.as_node().ix) { rt.host.view.wheel_nodes.push(this.as_node().ix) }
++    }
+     let i = listener_list(mut rt.host.events, this)
+     for x in rt.host.events.lists[i] {
+         if !x.removed && !x.handler && x.callback == callback && x.capture == l.capture && x.name == name { return }
+--- /dev/null
++++ b/pkg/engine/web/film.blood
+@@ -0,0 +1,181 @@
++/// A page for a window. The page's own thread notes what to draw (`paint.film`) and goes on. Another thread turns that
++/// into strips, and the window moves those by itself when the wheel turns.
++namespace web
++
++/// For the thread that draws.
++pub enum Order {
++    Show(Act)
++    /// The window shows the page from this row on, counted in its own pixels.
++    Roll(i32)
++    /// The window has copied the pixels in these places.
++    Taken(Vec<u16>)
++    Quit
++}
++
++/// A page as it is to be shown. Places and sizes are in the window's pixels.
++pub struct Act {
++    pub film: paint.Film
++    pub left: i32
++    pub top: i32
++    pub w: u32
++    pub h: u32
++    /// The rows of the page that were recorded.
++    pub from: i32
++    pub to: i32
++    /// How far the page is scrolled, and how long it is, in CSS pixels.
++    pub at: f32
++    pub length: f32
++    /// The page moved itself: the window has to follow.
++    pub jump: bool
++    /// The window may scroll it without asking, except with the pointer in `areas`.
++    pub free: bool
++    pub areas: Vec<Area>
++    /// How long it took to record.
++    pub us: u32
++}
++
++/// A part of the page where the wheel may do something else, in CSS pixels of the page, or of the window if it stays there.
++@derive(Copy, Eq, Show)
++pub struct Area { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub fixed: bool }
++
++pub const STRIP: i32 = 256
++
++/// Record the current document for a window: everything for the rows in `clip`, with its frames. `shown` as in `paint.film`.
++pub fn Host.film(mut h: Host, clip: base.Rect, backdrop: base.Color, shown: base.Rect) -> paint.Film {
++    if h.view.styles.pool.is_empty() {
++        return paint.film(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, screen_paint(clip, h.o.scale, backdrop, false), Map.new())
++    }
++    for round in 0..4 {
++        tree_in_order(mut h)
++        let films = film_frames(mut h, clip)
++        h.map_pictures()
++        paint_selection(mut h)
++        let out = paint.film(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures,
++            screen_paint(clip, h.o.scale, backdrop, false), move films, shown)
++        if round == 3 || !h.repaint_for_fonts() { h.clock.mark("film"); return out }
++    }
++    paint.Film {}
++}
++
++/// The frames of the current document that show in `clip`, by the picture that stands for each.
++priv fn film_frames(mut h: Host, clip: base.Rect) -> Map<u32, paint.Reel> {
++    let films: Map<u32, paint.Reel> = Map.new()
++    if h.view.frames.is_empty() { return films }
++    h.size_frames(true)
++    let todo: Vec<(u32, u32)> = []
++    h.view.frames.for_each { node, d =>
++        if h.content_box(base.NodeId { ix: node }) is .Some(r) { if !r.intersect(clip).is_empty() { todo.push((node, d)) } }
++    }
++    let me = h.at
++    for i in 0..todo.len() {
++        h.enter(todo[i].1)
++        let sad = shows_failure(h)
++        if !sad && h.view.phase is .Failed | .Empty | .Requested { h.enter(me); continue }
++        if !sad { h.layout_for("frame") }
++        let area = base.Rect { x: h.view.scroll.x, y: h.view.scroll.y, w: h.view.size.w, h: h.view.size.h }
++        if !paintable(area, h.o.scale) { h.note("frame too big to paint"); h.enter(me); continue }
++        if sad {
++            let map = failure_picture(area.w, area.h, h.o.scale)
++            h.enter(me)
++            let _ = frame_picture(mut h, todo[i].0, move map)
++            continue
++        }
++        let parts = move h.film(area, base.TRANSPARENT, base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).parts
++        let scale = h.o.scale
++        h.enter(me)
++        // Only its size counts: `films` has what to draw.
++        let w = std.f32.ceil(area.w * scale - 0.01).to_u32()
++        let rows = std.f32.ceil(area.h * scale - 0.01).to_u32()
++        let at = frame_picture(mut h, todo[i].0, raster.Bitmap { w, h: rows, px: [] })
++        if parts.try_pop() is .Some(r) { films.insert(at, move r) }
++    }
++    films
++}
++
++priv fn frame_picture(mut h: Host, node: u32, move map: raster.Bitmap) -> u32 {
++    if h.view.frame_pictures.lookup(node) is .Some(at) {
++        h.pictures.repaint(at, move map)
++        return at
++    }
++    let at = h.pictures.items.len().to_u32()
++    h.pictures.items.push(.Pixels(move map))
++    h.view.frame_pictures.insert(node, at)
++    at
++}
++
++/// Whether the wheel may move the page at all.
++priv fn viewport_rolls(h: Host) -> bool {
++    if h.view.wheel_kept { return false }
++    let root = root_element(h.doc)
++    let id = css.style_id(h.view.styles, root, .None)
++    if id == css.NO_STYLE { return true }
++    let y = h.view.styles.pool[id].overflow_y
++    if h.view.styles.pool[id].overflow_x is .Visible && y is .Visible {
++        let body = css.style_id(h.view.styles, h.doc.find(root, base.atom.BODY), .None)
++        if body != css.NO_STYLE { y = h.view.styles.pool[body].overflow_y }
++    }
++    !(y is .Hidden | .Clip)
++}
++
++priv fn stays_in_window(t: layout.Tree, b: u32) -> bool {
++    let at = b
++    for _ in 0..256 {
++        if at == 0 || at >= t.boxes.len() { return false }
++        for i in 0..t.pins.len() { if t.pins[i].box == at && t.pins[i].port == 0 { return true } }
++        at = t.boxes[at].parent
++    }
++    false
++}
++
++/// Where the wheel may be meant for something other than the page.
++priv fn wheel_areas(h: Host) -> Vec<Area> {
++    let out: Vec<Area> = []
++    let found: Vec<u32> = []
++    for b in 1u32..h.view.tree.boxes.len().to_u32() {
++        let x: view layout.LBox = h.view.tree.boxes[b]
++        if x.style >= h.view.styles.pool.len() || x.kind is .Text | .Inline { continue }
++        let s: view css.ComputedStyle = h.view.styles.pool[x.style]
++        let down = s.overflow_y is .Auto | .Scroll && x.scroll_h > x.h - x.border.t - x.border.b + 1.0
++        let across = s.overflow_x is .Auto | .Scroll && x.scroll_w > x.client_width() + 1.0
++        if down || across { found.push(b) }
++    }
++    let boxed = { node: u32 => if node < h.view.tree.of_node.len() { h.view.tree.of_node[node] } else { layout.NONE } }
++    h.view.frames.for_each { node, _ => { let b = boxed(node); if b != layout.NONE { found.push(b) } } }
++    for n in h.view.wheel_nodes { let b = boxed(n); if b != layout.NONE { found.push(b) } }
++    for b in found {
++        let r = rect_of_box(h, b)
++        if r.is_empty() { continue }
++        let fixed = stays_in_window(h.view.tree, b)
++        let at = if fixed { base.Point { x: 0.0, y: 0.0 } } else { h.view.scroll }
++        out.push(Area { x: r.x + at.x, y: r.y + at.y, w: r.w, h: r.h, fixed })
++        if out.len() == 512 { break }
++    }
++    out
++}
++
++/// Record the page and hand it to the thread that draws. `ahead`: how many windows' heights above and below to record too.
++pub fn Host.show_page(mut h: Host, jump: bool, ahead: f32) {
++    let started = std.perf.now_ns()
++    let (size, _) = h.shown_size()
++    let k = h.o.scale
++    let (at, length) = h.place()
++    let left = (h.view.scroll.x * k).round().to_i32()
++    let top = (at * k).round().to_i32()
++    let w = std.num.max(std.f32.ceil(size.w * k - 0.01).to_u32(), 1)
++    let rows = std.num.max(std.f32.ceil(size.h * k - 0.01).to_i32(), 1)
++    let more = (rows.to_f32() * ahead).to_i32()
++    let last = std.num.max(std.f32.ceil(length * k).to_i32(), top + rows)
++    let from = std.num.max(top - more, 0) / STRIP * STRIP
++    let to = (std.num.min(top + rows + more, last) + STRIP - 1) / STRIP * STRIP
++    let shown = base.Rect { x: left.to_f32() / k, y: top.to_f32() / k, w: size.w, h: size.h }
++    let clip = base.Rect { x: shown.x, y: from.to_f32() / k, w: size.w, h: (to - from).to_f32() / k }
++    let film = h.film(clip, base.WHITE, shown)
++    let areas = wheel_areas(h)
++    let free = !film.locked && viewport_rolls(h) && areas.len() < 512
++    h.tools.glass.free = free
++    let us = ((std.perf.now_ns() - started) / 1000).to_u32()
++    h.tools.glass.waiting = true
++    h.tools.glass.from = from
++    h.tools.glass.to = to
++    h.tools.order(.Show(Act { film: move film, left, top, w, h: rows.to_u32(), from, to, at, length, jump, free, areas: move areas, us }))
++}
+--- a/pkg/engine/web/glimpse.blood
++++ b/pkg/engine/web/glimpse.blood
+@@ -1,10 +1,10 @@
+-/// Scrolling goes on while a script runs. The page is as it was last laid out until the script changes it,
+-/// so the interpreter stops now and then to paint it where the wheel would have it by now. Scripts don't
+-/// notice: the page only scrolls, with its events, when its turn comes.
++/// Scrolling goes on while a script runs. The window moves what is drawn already, and this looks after the rest: the
++/// interpreter stops now and then to record more of the page where the wheel will have it soon. It is as it was last
++/// laid out until the script changes it. Scripts don't notice: the page only scrolls, with its events, when its turn comes.
+ namespace web
+ 
+ /// What a window's message means for the picture.
+-priv enum Glance { Other, Roll { x: f32, y: f32 }, To(f32), Shown(u8) }
++priv enum Glance { Other, Roll { x: f32, y: f32 }, To(f32), Row(i32), Drawn }
+ 
+ priv fn number(b: [u8], at: u64) -> f32 { f32.from_bits(std.bytes.load_u32_le(b, at)) }
+ 
+@@ -19,7 +19,8 @@ priv fn glance(b: [u8]) -> Glance {
+         let y = number(b, 1)
+         return if y.is_finite() { .To(y) } else { .Other }
+     }
+-    if b.len() == 2 && b[0] == 9 { return .Shown(b[1]) }
++    if b.len() == 17 && b[0] == 20 { return .Row(std.bytes.load_u32_le(b, 1).to_i32()) }
++    if b.len() == 2 && b[0] == 9 { return .Drawn }
+     .Other
+ }
+ 
+@@ -27,24 +28,20 @@ pub struct Glass {
+     /// A window shows this page.
+     pub on: bool = false
+     pub top: u32 = 0
+-    /// Bytes for one picture.
+-    pub room: u64 = 0
+-    /// The picture the window shows, and whether it hasn't taken the next one yet.
+-    pub showing: Option<u8> = .None
++    /// The last recording isn't drawn yet.
+     pub waiting: bool = false
++    /// The rows of the page that were recorded, in the window's pixels.
++    pub from: i32 = 0
++    pub to: i32 = 0
++    /// The window scrolls the page by itself.
++    pub free: bool = false
+     /// The last turn of the wheel moved the page itself, not something in it.
+     pub rolls: bool = true
+-    /// Where the page was last painted while a script ran.
++    /// Where the page was last recorded while a script ran.
+     pub at: Option<f32> = .None
+     priv due: u64 = 0
+ }
+ 
+-/// Starts a picture among the messages to the window: this in place of a length, then the slot, width, height,
+-/// microseconds, how far the page is scrolled and how long it is, and the pixels.
+-pub const PICTURE: u32 = 0xFFFF_FFFF
+-
+-pub fn Glass.free_slot(g: Glass) -> u8 { if g.showing is .Some(0) { 1 } else { 0 } }
+-
+ /// How far the current document is scrolled, and how long it is.
+ pub fn Host.place(h: Host) -> (f32, f32) {
+     let (all, _) = size_of(h, .Viewport)
+@@ -59,12 +56,12 @@ pub fn glimpse(mut h: Host) {
+         let .Some(e) = move h.io.next(0) else { break }
+         h.backlog.push(move e)
+     }
+-    // Pictures the window has taken count at once. The rest waits for its turn.
++    // That a recording was drawn counts at once. The rest waits for its turn.
+     let rolls: Vec<Glance> = []
+     let i: u64 = 0
+     while i < h.tools.wire.len() {
+         match glance(h.tools.wire[i]) {
+-            .Shown(slot) => { taken(mut h, slot); let _ = try h.tools.wire.remove(i); continue }
++            .Drawn => { h.tools.glass.waiting = false; let _ = try h.tools.wire.remove(i); continue }
+             .Other => {}
+             g => rolls.push(g)
+         }
+@@ -74,7 +71,7 @@ pub fn glimpse(mut h: Host) {
+     while i < h.backlog.len() {
+         let g: Glance = if h.backlog[i] is .WsMessage { id, bytes, .. } && id == net.WIRE { glance(bytes) } else { .Other }
+         match g {
+-            .Shown(slot) => { taken(mut h, slot); let _ = try h.backlog.remove(i); continue }
++            .Drawn => { h.tools.glass.waiting = false; let _ = try h.backlog.remove(i); continue }
+             .Other => {}
+             g => rolls.push(g)
+         }
+@@ -87,11 +84,6 @@ pub fn glimpse(mut h: Host) {
+     h.enter(back)
+ }
+ 
+-priv fn taken(mut h: Host, slot: u8) {
+-    h.tools.glass.showing = .Some(slot)
+-    h.tools.glass.waiting = false
+-}
+-
+ priv fn paint_ahead(mut h: Host, rolls: [Glance], started: u64) {
+     // A page that has changed would need a new layout, in the middle of the change.
+     if h.view.layout_dirty || !h.view.styled || h.view.sheets_dirty || h.view.phase is .Requested { return }
+@@ -102,29 +94,29 @@ priv fn paint_ahead(mut h: Host, rolls: [Glance], started: u64) {
+         to = match g {
+             .Roll { x, y } => within_range(h, .Viewport, base.Point { x: to.x + x, y: to.y + y })
+             .To(y) => within_range(h, .Viewport, base.Point { x: to.x, y })
++            .Row(top) => within_range(h, .Viewport, base.Point { x: to.x, y: top.to_f32() / h.o.scale })
+             _ => to
+         }
+     }
+     if to.y == (h.tools.glass.at ?? old.y) && to.x == old.x { return }
+     let (size, _) = h.shown_size()
++    // Enough is recorded for half a window more in either direction.
++    let top = (to.y * h.o.scale).to_i32()
++    let rows = (size.h * h.o.scale).to_i32()
++    let (_, length) = h.place()
++    let last = (length * h.o.scale).to_i32()
++    let above = top - rows / 2 >= h.tools.glass.from || h.tools.glass.from <= 0
++    let below = top + rows * 3 / 2 <= h.tools.glass.to || h.tools.glass.to >= last
++    if above && below && h.tools.glass.free { return }
+     h.view.scroll = to
+     h.view.tree.repin(to)
+-    let (top, length) = h.place()
+-    let raster.Bitmap { w, h: rows, px } = h.paint(base.Rect { x: to.x, y: to.y, w: size.w, h: size.h }, base.WHITE)
++    h.show_page(false, 2.0)
+     h.view.scroll = old
+     h.view.tree.repin(old)
+     let ended = std.perf.now_ns()
+     // The script gets at least half of the time.
+     h.tools.glass.due = ended + std.num.max(ended - started, 8_000_000)
+-    if px.is_empty() || px.len() > h.tools.glass.room { return }
+     h.tools.glass.at = .Some(to.y)
+-    h.tools.glass.waiting = true
+-    let out = std.bytes.Bytes.new()
+-    out.push_u32_le(PICTURE)
+-    out.push_byte(h.tools.glass.free_slot())
+-    for n in [w, rows, ((ended - started) / 1000).to_u32(), top.to_bits(), length.to_bits()] { out.push_u32_le(n) }
+-    out.push_bytes(px)
+-    h.io.tell(out.view_of().to_vec())
+ }
+ 
+ test "only the wheel, the scrollbar and taken pictures count" {
+@@ -134,5 +126,6 @@ test "only the wheel, the scrollbar and taken pictures count" {
+     assert glance(wheel) is .Other
+     assert glance([18, 0, 0, 200, 66]) is .To(y) && y == 100.0
+     assert glance([18, 0, 0, 192, 127]) is .Other
+-    assert glance([9, 1]) is .Shown(slot) && slot == 1 && glance([]) is .Other && glance([11]) is .Other
++    assert glance([20, 44, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is .Row(y) && y == 300
++    assert glance([9, 1]) is .Drawn && glance([]) is .Other && glance([11]) is .Other
+ }
+--- a/pkg/engine/web/host.blood
++++ b/pkg/engine/web/host.blood
+@@ -157,6 +157,11 @@ pub struct View {
+     pub phase: Phase = .Empty
+     /// The viewport of a phone: geom_phone.blood.
+     pub phone: Option<Phone> = .None
++    /// A script may keep the page from scrolling when the wheel turns, anywhere or over these elements.
++    pub wheel_kept: bool = false
++    pub wheel_nodes: Vec<u32> = []
++    /// A script listens to the wheel.
++    pub wheel_heard: bool = false
+     pub phone_dirty: bool = true
+     pub scripts: Scripts = Scripts {}
+     /// The debugger of this document's target needs script source records.
+--- a/pkg/engine/web/inspect.blood
++++ b/pkg/engine/web/inspect.blood
+@@ -50,6 +50,8 @@ pub struct ToolDrag { pub doc: u32, pub items: Vec<(str, str)>, pub mask: u32 }
+ 
+ pub linear struct Tools {
+     pub glass: Glass = Glass {}
++    /// Where `film.blood` sends what to draw.
++    priv stage: Option<std.sync.Sink<Order>> = .None
+     pub bypass_service: bool = false
+     /// Documents from now on have no Content Security Policy.
+     pub no_policies: bool = false
+@@ -226,10 +228,18 @@ priv fn drop_sink(move out: Option<ToolSink>) {
+ }
+ 
+ pub fn Tools.close(move t: Tools) {
+-    let Tools { out, .. } = move t
++    let Tools { out, stage, .. } = move t
+     drop_sink(move out)
++    if move stage is .Some(s) { s.release() }
+ }
+ 
++/// From now on this thread draws what the page looks like.
++pub fn Tools.draw_with(mut t: Tools, move to: std.sync.Sink<Order>) {
++    if move (std.mem.replace(mut t.stage, .Some(move to))) is .Some(old) { old.release() }
++}
++
++pub fn Tools.order(t: Tools, move o: Order) { if t.stage is .Some(s) { let _ = s.send(move o) } }
++
+ /// A document's heap, open for a client: `p.runtimes[h.ix]` holds the page's state meanwhile.
+ @derive(Copy)
+ pub struct Heap { pub ix: u32, pub doc: u32, priv back: u32, priv realm: u32 }
+--- a/pkg/engine/web/page_render.blood
++++ b/pkg/engine/web/page_render.blood
+@@ -592,6 +592,11 @@ pub fn Host.paint(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster.
+ pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
+     tree_in_order(mut h)
+     paint_frames(mut h, clip)
++    h.map_pictures()
++}
++
++/// Say which picture each element of the current document shows.
++priv fn Host.map_pictures(mut h: Host) {
+     h.paint_cache.scene_for(h.at, h.view.style_pass)
+     h.clock.start()
+     h.pictures.by_node.clear()
+@@ -669,13 +674,7 @@ priv fn paint_frames(mut h: Host, clip: base.Rect) {
+         }
+         let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, base.TRANSPARENT) }
+         h.enter(me)
+-        if h.view.frame_pictures.lookup(todo[i].0) is .Some(at) {
+-            h.pictures.items[at] = .Pixels(move map)
+-        } else {
+-            let at = h.pictures.items.len().to_u32()
+-            h.pictures.items.push(.Pixels(move map))
+-            h.view.frame_pictures.insert(todo[i].0, at)
+-        }
++        let _ = frame_picture(mut h, todo[i].0, move map)
+     }
+ }
+ 
+@@ -743,7 +742,7 @@ priv fn paint_bands(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raste
+ 
+ pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
+     if !h.load_missing_fonts() { return false }
+-    h.paint_cache = paint.Cache.new()
++    h.paint_cache.forget_text()
+     true
+ }
+ 
+@@ -842,6 +841,7 @@ pub fn Page.present(mut p: Page) -> bool {
+         for x in before { if p.host.parked[x.0].view.size != x.1 && p.host.parked[x.0].view.phase is .Complete { resized.push(x.0) } }
+     }
+     p.host.enter(back)
++    cv_prepare(mut p)
+     // Pictures and fonts that only styles name are asked for once something would show them.
+     if p.host.view.phase is .Interactive | .Complete { let _ = p.host.start_late_loads() }
+     p.host.enter(back)
+--- a/pkg/paint/background.blood
++++ b/pkg/paint/background.blood
+@@ -212,7 +212,7 @@ priv fn paint_canvas(mut p: Painter, mut db: fonts.FontDb, v: View, page: base.R
+     if b == NONE { return }
+     let s = style(v, b)
+     if p.c.economy && !v.css.texts[s.text].print_exact { return }
+-    let all = grow(page, 1.0)
++    let all = if p.c.film { VAST } else { grow(page, 1.0) }
+     let isolated = isolate_background(mut p, s, all)
+     if s.background.a != 0 { p.c.fill_rect(all, s.background) }
+     if s.bg_layers.len() == 0 { return }
+@@ -380,7 +380,7 @@ priv fn place_tiles(st: css.Styles, l: css.BgLayer, area: base.Rect, size: base.
+ 
+ /// Draw enough copies of the tile to cover what shows.
+ priv fn paint_tiles(mut p: Painter, mut db: fonts.FontDb, v: View, img: css.Image, pic: u32, t: Tiling) {
+-    let show = p.cull
++    let show = tile_area(p)
+     if !(t.step_x > 0.0 && t.step_y > 0.0) { return }
+     if !p.c.record && pic != NONE && (t.repeat_x || t.repeat_y) {
+         // A spaced image is a repeating transparent cell. Rasterize the
+@@ -393,6 +393,11 @@ priv fn paint_tiles(mut p: Painter, mut db: fonts.FontDb, v: View, img: css.Imag
+         if !t.repeat_x { area = area.intersect(rect(t.tile.x,show.y,t.tile.w,show.h)) }
+         if !t.repeat_y { area = area.intersect(rect(show.x,t.tile.y,show.w,t.tile.h)) }
+         if area.is_empty() { return }
++        if p.c.film && key_of(mut p, v.images,pic) is .Some(key) {
++            let space = base.Size { w: max2(0.0,t.step_x-t.tile.w), h: max2(0.0,t.step_y-t.tile.h) }
++            p.c.reel.tile(key,area,t.tile,space,.Smooth,1.0)
++            return
++        }
+         let gap = base.Size { w: max2(0.0,t.step_x-t.tile.w), h: max2(0.0,t.step_y-t.tile.h) }
+         match v.images.items[pic] {
+             .Pixels(bm) => { p.c.canvas.tile(bm,area,t.tile,gap,.Smooth,1.0,.SrcOver); return }
+@@ -467,7 +472,7 @@ priv fn tile_block(mut p: Painter, mut db: fonts.FontDb, v: View, img: css.Image
+     p.foreign_budget = sub.foreign_budget
+     p.cache = move sub.cache
+     let bm = sub.c.canvas.finish()
+-    let area = p.cull
++    let area = tile_area(p)
+     if !t.repeat_x { area = area.intersect(rect(at.x,area.y,at.w,area.h)) }
+     if !t.repeat_y { area = area.intersect(rect(area.x,at.y,area.w,at.h)) }
+     if p.c.record {
+@@ -480,6 +485,11 @@ priv fn tile_block(mut p: Painter, mut db: fonts.FontDb, v: View, img: css.Image
+     let origin = p.m.apply(at.x,at.y)
+     let aligned = origin.x == origin.x.round() && origin.y == origin.y.round() && dw*kx == bw && dh*ky == bh
+     let sampling = if aligned { raster.Sampling.Nearest } else { raster.Sampling.Linear }
++    if p.c.film {
++        let key = still(mut p, move bm)
++        p.c.reel.tile(key,area,rect(at.x,at.y,kx*t.step_x,ky*t.step_y),base.Size { w: 0.0,h: 0.0 },sampling,1.0)
++        return true
++    }
+     p.c.canvas.tile(bm,area,rect(at.x,at.y,kx*t.step_x,ky*t.step_y),base.Size { w: 0.0,h: 0.0 },sampling,1.0,.SrcOver)
+     true
+ }
+@@ -721,3 +731,14 @@ priv fn radial_size(circle: bool, size: u8, rx: f32, ry: f32, c: base.Rect) -> b
+     // An ellipse through the corner with the ratio of the matching side ellipse.
+     base.Size { w: sx * 1.414_213_6, h: sy * 1.414_213_6 }
+ }
++
++/// Where to repeat a tile. A recording for one place of the page and one for the next must come out the same where
++/// they overlap, so there it isn't cut off at the edge of what was asked for.
++priv fn tile_area(p: Painter) -> base.Rect {
++    if !p.c.film || p.cull.is_empty() { return p.cull }
++    let x = std.f32.floor(p.cull.x / 4096.0) * 4096.0
++    let y = std.f32.floor(p.cull.y / 4096.0) * 4096.0
++    let r = std.f32.ceil(p.cull.right() / 4096.0) * 4096.0
++    let b = std.f32.ceil(p.cull.bottom() / 4096.0) * 4096.0
++    rect(x, y, r - x, b - y)
++}
+--- a/pkg/paint/color_glyph.blood
++++ b/pkg/paint/color_glyph.blood
+@@ -34,6 +34,14 @@ priv fn draw_color(mut p: Painter,mut db: fonts.FontDb,run: fonts.Run,glyph: u32
+         let dst = rect(x+s.left*k,y-s.top*k,src.w*k,src.h*k)
+         if run.synth_italic { p.c.save(); p.c.concat(strike_slant(y)) }
+         if p.c.record { p.c.ops.push(.Bitmap(s.bm.clone(),dst,color.a.to_f32()/255.0)) }
++        else if p.c.film {
++            let mark = stir(glyph_mark(key),54)
++            if !p.cache.sent.contains(mark) {
++                p.cache.sent.insert(mark)
++                p.c.reel.cargo.push((mark,.Pixels(s.bm.clone())))
++            }
++            p.c.reel.image(mark,dst,rect(0.0,0.0,1.0,1.0),.Smooth,color.a.to_f32()/255.0)
++        }
+         else { p.c.canvas.image(s.bm,src,dst,.Smooth,color.a.to_f32()/255.0,.SrcOver) }
+         if run.synth_italic { p.c.restore() }
+         return true
+--- a/pkg/paint/display.blood
++++ b/pkg/paint/display.blood
+@@ -26,6 +26,9 @@ pub struct Device {
+     record: bool = false
+     economy: bool = false
+     ops: Vec<Draw> = []
++    /// Note each step in `reel` instead: other threads draw it.
++    film: bool = false
++    reel: Reel = Reel.new()
+ }
+ 
+ pub fn display_list(tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images, clip: base.Rect) -> Vec<Draw> {
+@@ -93,31 +96,40 @@ pub fn print_part(tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut
+ }
+ 
+ pub fn Device.save(mut c: Device) {
++    if c.film { c.reel.save(); return }
+     if c.record { c.ops.push(.Save) } else { c.canvas.save() }
+ }
+ pub fn Device.restore(mut c: Device) {
++    if c.film { c.reel.restore(); return }
+     if c.record { c.ops.push(.Restore) } else { c.canvas.restore() }
+ }
+ pub fn Device.concat(mut c: Device, m: base.Affine) {
++    if c.film { c.reel.concat(m); return }
+     if c.record { c.ops.push(.Concat(m)) } else { c.canvas.concat(m) }
+ }
+ pub fn Device.clip_rect(mut c: Device, r: base.Rect) {
++    if c.film { c.reel.clip_rect(r); return }
+     if c.record { c.ops.push(.Clip(r)) } else { c.canvas.clip_rect(r) }
+ }
+ pub fn Device.clip_path(mut c: Device, p: raster.Path, rule: raster.FillRule) {
++    if c.film { c.reel.clip_path(p,rule); return }
+     if c.record { c.ops.push(.ClipPath(p.clone(),rule)) } else { c.canvas.clip_path(p,rule) }
+ }
+ pub fn Device.fill_rect(mut c: Device, r: base.Rect, color: base.Color) {
++    if c.film { c.reel.fill_rect(r,color); return }
+     if c.record { c.ops.push(.Rect(r,color)) } else { c.canvas.fill_rect(r,color) }
+ }
+ pub fn Device.fill(mut c: Device, p: raster.Path, rule: raster.FillRule, s: raster.Source, blend: raster.Blend) {
++    if c.film { c.reel.fill(p,rule,s,blend); return }
+     if c.record { c.ops.push(.Fill(p.clone(),rule,s.clone())) } else { c.canvas.fill(p,rule,s,blend) }
+ }
+ pub fn Device.stroke(mut c: Device, p: raster.Path, st: raster.Stroke, s: raster.Source, blend: raster.Blend) {
++    if c.film { c.reel.stroke(p,st,s,blend); return }
+     if c.record { c.ops.push(.Stroke(p.clone(),st.clone(),s.clone())) } else { c.canvas.stroke(p,st,s,blend) }
+ }
+ /// A stroke measured in the space of `host`; `m` is the current transform. A recording gets its outline.
+ pub fn Device.stroke_fixed(mut c: Device, p: raster.Path, st: raster.Stroke, s: raster.Source, blend: raster.Blend, host: base.Affine, m: base.Affine) {
++    if c.film { c.reel.stroke_fixed(p,st,s,blend,host); return }
+     if !c.record { c.canvas.stroke_fixed(p,st,s,blend,host); return }
+     if invert(host) is .Some(out) && invert(m) is .Some(back) {
+         let o = raster.outline(p.transformed(out.mul(m)),st,scale_of(host))
+@@ -125,12 +137,15 @@ pub fn Device.stroke_fixed(mut c: Device, p: raster.Path, st: raster.Stroke, s:
+     }
+ }
+ pub fn Device.shadow(mut c: Device, p: raster.Path, sigma: f32, color: base.Color) {
++    if c.film { c.reel.shadow(p,sigma,color); return }
+     if c.record { c.ops.push(.Shadow(p.clone(),sigma,color)) } else { c.canvas.shadow(p,sigma,color) }
+ }
+ pub fn Device.push_layer(mut c: Device, alpha: f32, blend: raster.Blend, move filters: Vec<raster.Filter>) {
++    if c.film { c.reel.push_layer(alpha,blend,move filters); return }
+     if c.record { c.ops.push(.Layer(alpha,blend,move filters)) } else { c.canvas.push_layer(alpha,blend,move filters) }
+ }
+ pub fn Device.pop_layer(mut c: Device) {
++    if c.film { c.reel.pop_layer(); return }
+     if c.record { c.ops.push(.EndLayer) } else { c.canvas.pop_layer() }
+ }
+ 
+--- a/pkg/paint/images.blood
++++ b/pkg/paint/images.blood
+@@ -38,6 +38,8 @@ pub struct Images {
+     /// string is a real edit, not permission to fall back to the markup.
+     pub editors: Map<u32,str> = Map.new()
+     pub items: Vec<Picture>
++    /// How often the pixels of an item were replaced.
++    pub stamps: Map<u32,u64> = Map.new()
+ }
+ 
+ @derive(Copy)
+@@ -343,3 +345,12 @@ priv fn tiff_int(t: [u8], at: u64, len: u64, little: bool) -> u64 {
+     }
+     v
+ }
++
++/// Item `ix` shows these pixels from now on.
++pub fn Images.repaint(mut im: Images, ix: u32, move bm: raster.Bitmap) {
++    im.items[ix] = .Pixels(move bm)
++    im.touch(ix)
++}
++
++/// The pixels of item `ix` changed.
++pub fn Images.touch(mut im: Images, ix: u32) { im.stamps.insert(ix, (im.stamps.lookup(ix) ?? 0) + 1) }
+--- a/pkg/paint/picture.blood
++++ b/pkg/paint/picture.blood
+@@ -5,6 +5,11 @@ namespace paint
+ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: u32, dst: base.Rect, part: base.Rect, q: raster.Sampling, alpha: f32) {
+     if ix >= images.items.len() || dst.is_empty() || part.is_empty() || !sees(p, dst) { return }
+     if p.c.record && images.items[ix] is .Pixels | .Encoded { p.c.ops.push(.Picture(ix, dst, part, alpha)); return }
++    if p.c.film {
++        let film = p.films.remove(ix)
++        if move film is .Some(f) { p.c.reel.film(move f, dst, p.film_scale); return }
++        if key_of(mut p, images, ix) is .Some(key) { p.c.reel.image(key, dst, part, q, alpha); return }
++    }
+     match images.items[ix] {
+         .Pixels(bm) => draw_bitmap(mut p.c.canvas, bm, dst, part, q, alpha)
+         .Encoded(e) => {
+--- a/pkg/paint/projection.blood
++++ b/pkg/paint/projection.blood
+@@ -116,5 +116,9 @@ priv fn paint_projection(mut p:Painter,mut db:fonts.FontDb,v:View,ix:u32,r:base.
+     p.lcd = lcd
+     let bm = warp(layer.canvas.finish(),src,dst,k,inv,w,h)
+     if p.c.record { p.c.ops.push(.Bitmap(move bm,dst,1.0)) }
++    else if p.c.film {
++        let key = still(mut p, move bm)
++        p.c.reel.image(key,dst,rect(0.0,0.0,1.0,1.0),.Smooth,1.0)
++    }
+     else { draw_bitmap(mut p.c.canvas,bm,dst,rect(0.0,0.0,1.0,1.0),.Smooth,1.0) }
+ }
+--- /dev/null
++++ b/pkg/paint/reel.blood
+@@ -0,0 +1,765 @@
++/// Drawing for later. The page's own thread only notes what to draw, in device pixels of the whole page. Other threads
++/// turn that into strips, and leave alone those on which nothing changed: every step knows the rows it can touch and
++/// has a mark that stands for all it would draw.
++namespace paint
++
++priv enum Step {
++    Save, Restore
++    Concat(base.Affine)
++    Clip(base.Rect)
++    ClipPath(raster.Path, raster.FillRule)
++    Rect(base.Rect, base.Color)
++    Fill(raster.Path, raster.FillRule, raster.Source, raster.Blend)
++    Stroke(raster.Path, raster.Stroke, raster.Source, raster.Blend)
++    StrokeFixed(raster.Path, raster.Stroke, raster.Source, raster.Blend, base.Affine)
++    Shadow(raster.Path, f32, base.Color)
++    Layer(f32, raster.Blend, Vec<raster.Filter>)
++    EndLayer
++    /// The layer just begun starts with what is behind it.
++    Backdrop(base.Rect)
++    /// A letter: which of `masks`, and the device pixel it stands on.
++    Cover(u32, i32, i32, base.Color)
++    /// A picture by its key, where it goes and the part of it to show, as fractions of its size.
++    Image(u64, base.Rect, base.Rect, raster.Sampling, f32)
++    Tile(u64, base.Rect, base.Rect, base.Size, raster.Sampling, f32)
++    Pattern(raster.Path, raster.FillRule, u64, base.Affine, raster.Sampling, f32)
++    /// Another document: which of `films`, how many device pixels to move it, and whether it needs a surface of its own.
++    Film(u32, i32, i32, bool)
++    /// The same under a transform that changes more than its place: painted by itself at its size, then drawn in this box.
++    Still(u32, base.Rect)
++}
++
++/// The rows a step can touch, `y0..y1`, and its mark. A step that draws nothing itself has no rows. For the start of a
++/// layer: the rows and the mark of everything in it, and the index of its end.
++@derive(Copy)
++priv struct Trace { y0: i32, y1: i32, mark: u64, end: u32 = 0 }
++
++@derive(Copy, Eq)
++priv struct Held { m: base.Affine, y0: f32, y1: f32, x0: f32, x1: f32, shape: u64 }
++
++const FAR_ROW: f32 = 1_000_000_000.0
++
++@derive(Copy)
++pub struct Use { pub key: u64, pub w: f32, pub h: f32 }
++
++/// A picture on its way to the threads that draw.
++pub enum Cargo { Pixels(raster.Bitmap), File(Encoded) }
++
++pub struct Reel {
++    priv steps: Vec<Step> = []
++    priv traces: Vec<Trace> = []
++    priv masks: Vec<raster.Mask> = []
++    /// Rows that need everything behind them in the same surface.
++    priv joins: Vec<(i32, i32)> = []
++    /// Documents inside this one.
++    priv films: Vec<Reel> = []
++    /// Boxes that show, blurred or tinted, what lies under them: left, top, right, bottom.
++    pub panes: Vec<(i32, i32, i32, i32)> = []
++    /// The device pixels it was recorded for, where nothing is missing.
++    pub x: i32 = 0
++    pub y: i32 = 0
++    pub w: u32 = 0
++    pub h: u32 = 0
++    /// Something in it is mixed with what is behind it.
++    priv mixes: bool = false
++    /// It doesn't move when the page scrolls: its rows are those of the window.
++    pub fixed: bool = false
++    /// All pictures in it, and the size in pixels each is needed in.
++    pub uses: Vec<Use> = []
++    /// Pictures that weren't in an earlier recording.
++    pub cargo: Vec<(u64, Cargo)> = []
++    // While it is made:
++    priv slots: Map<u64, u32> = Map.new()
++    priv now: Held
++    priv held: Vec<Held> = []
++    priv open: Vec<u32> = []
++}
++
++pub fn Reel.new() -> Reel {
++    Reel { now: Held { m: base.IDENTITY, y0: 0.0 - FAR_ROW, y1: FAR_ROW, x0: 0.0 - FAR_ROW, x1: FAR_ROW, shape: 0 } }
++}
++
++@inline
++priv fn stir(h: u64, x: u64) -> u64 {
++    let n = (h ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15)
++    n ^ (n >> 29)
++}
++
++@inline
++priv fn mix_f(h: u64, a: f32, b: f32) -> u64 { stir(h, a.to_bits().to_u64() | (b.to_bits().to_u64() << 32)) }
++
++/// The place of a point in device pixels, to 1/256 of one: marks must not tell apart what is only counted differently.
++@inline
++priv fn mix_at(h: u64, m: base.Affine, x: f32, y: f32) -> u64 {
++    let p = m.apply(x, y)
++    mix_f(h, (p.x * 256.0).round() + 0.0, (p.y * 256.0).round() + 0.0)
++}
++
++priv fn mix_box(h: u64, m: base.Affine, r: base.Rect) -> u64 {
++    mix_at(mix_at(mix_at(h, m, r.x, r.y), m, r.x + r.w, r.y + r.h), m, r.x + r.w, r.y)
++}
++
++priv fn mix_rect(h: u64, r: base.Rect) -> u64 { mix_f(mix_f(h, r.x, r.y), r.w, r.h) }
++
++priv fn mix_affine(h: u64, m: base.Affine) -> u64 { mix_f(mix_f(mix_f(h, m.a, m.b), m.c, m.d), m.e, m.f) }
++
++priv fn color_bits(c: base.Color) -> u64 {
++    c.r.to_u64() | (c.g.to_u64() << 8) | (c.b.to_u64() << 16) | (c.a.to_u64() << 24)
++}
++
++priv fn mix_path(h: u64, m: base.Affine, p: raster.Path) -> u64 {
++    let n = stir(h, p.verbs.len())
++    for i in 0..p.verbs.len() {
++        n = stir(n, match p.verbs[i] { .Move => 1u64, .Line => 2u64, .Quad => 3u64, .Cubic => 4u64, .Close => 5u64 })
++    }
++    for i in 0..p.pts.len() { n = mix_at(n, m, p.pts[i].x, p.pts[i].y) }
++    n
++}
++
++priv fn mix_stops(h: u64, stops: Vec<raster.Stop>, spread: raster.Spread, straight: bool) -> u64 {
++    let n = stir(h, match spread { .Pad => 1u64, .Repeat => 2u64, .Reflect => 3u64 } + (if straight { 8u64 } else { 0u64 }))
++    for i in 0..stops.len() { n = stir(n, stops[i].at.to_bits().to_u64() | (color_bits(stops[i].color) << 32)) }
++    n
++}
++
++priv fn mix_source(h: u64, m: base.Affine, s: raster.Source) -> u64 {
++    match s {
++        .Solid(c) => stir(h, color_bits(c))
++        .Linear { from, to, stops, spread, straight } => {
++            mix_stops(mix_at(mix_at(stir(h, 2), m, from.x, from.y), m, to.x, to.y), stops, spread, straight)
++        }
++        .Radial { c0, r0, c1, r1, stops, spread, map, straight } => {
++            let n = mix_f(mix_f(mix_f(stir(h, 3), c0.x, c0.y), c1.x, c1.y), r0, r1)
++            mix_stops(mix_box(n, m.mul(map), rect(0.0, 0.0, 1.0, 1.0)), stops, spread, straight)
++        }
++        .Conic { center, angle, stops, spread, straight } => {
++            mix_stops(mix_f(mix_at(stir(h, 4), m, center.x, center.y), angle, 0.0), stops, spread, straight)
++        }
++    }
++}
++
++priv fn mix_stroke(h: u64, s: raster.Stroke) -> u64 {
++    let n = mix_f(mix_f(h, s.width, s.miter), s.dash_offset, 0.0)
++    n = stir(n, match s.cap { .Butt => 1u64, .Round => 2u64, .Square => 3u64 } + (if s.prune_empty { 8u64 } else { 0u64 }))
++    n = stir(n, match s.join { .Miter => 1u64, .Round => 2u64, .Bevel => 3u64 })
++    for i in 0..s.dash.len() { n = mix_f(n, s.dash[i], 1.0) }
++    n
++}
++
++priv fn mix_filters(h: u64, l: Vec<raster.Filter>) -> u64 {
++    let n = stir(h, l.len())
++    for i in 0..l.len() {
++        match l[i] {
++            .Blur { x, y } => { n = mix_f(stir(n, 1), x, y) }
++            .Matrix(m) => { n = stir(n, 2); for k in 0u64..20 { n = mix_f(n, m[k], 0.0) } }
++            .LinearMatrix(m) => { n = stir(n, 3); for k in 0u64..20 { n = mix_f(n, m[k], 0.0) } }
++            .DropShadow { dx, dy, sigma, color } => { n = stir(mix_f(mix_f(stir(n, 4), dx, dy), sigma, 0.0), color_bits(color)) }
++            .Offset { dx, dy } => { n = mix_f(stir(n, 5), dx, dy) }
++            .Noise(z) => {
++                let kind = z.octaves.to_u64() | (if z.fractal { 256u64 } else { 0u64 }) | (if z.linear { 512u64 } else { 0u64 }) | (if z.stitch { 1024u64 } else { 0u64 })
++                n = mix_affine(mix_rect(stir(stir(mix_f(stir(n, 6), z.fx, z.fy), kind), z.seed.to_u64()), z.within), z.inv)
++            }
++        }
++    }
++    n
++}
++
++/// A key for pixels that were made just now.
++priv fn pixel_key(b: raster.Bitmap) -> u64 {
++    let n = std.bytes.load_u64_le(std.hash.blake3(b.px), 0)
++    stir(n, b.w.to_u64() | (b.h.to_u64() << 32))
++}
++
++priv fn row(v: f32) -> i32 {
++    if !(v > 0.0 - FAR_ROW) { return 0 - 1_000_000_000 }
++    if v >= FAR_ROW { return 1_000_000_000 }
++    v.to_i32()
++}
++
++/// Everything about how a step is drawn, apart from what it draws.
++priv fn Reel.state(r: Reel) -> u64 {
++    // Without its place, which is part of what is drawn.
++    let n = mix_f(mix_f(r.now.shape, r.now.m.a, r.now.m.b), r.now.m.c, r.now.m.d)
++    mix_box(n, base.IDENTITY, rect(r.now.x0, r.now.y0, r.now.x1 - r.now.x0, r.now.y1 - r.now.y0))
++}
++
++/// Whether anything drawn in the box `b`, in user units and `more` device pixels around it, could show.
++priv fn Reel.rows(r: Reel, b: base.Rect, more: f32, soft: f32 = 2.0) -> Option<(i32, i32)> {
++    let d = map_rect(r.now.m, b)
++    if !d.x.is_finite() || !d.y.is_finite() || !d.w.is_finite() || !d.h.is_finite() {
++        d = rect(0.0 - FAR_ROW, 0.0 - FAR_ROW, 2.0 * FAR_ROW, 2.0 * FAR_ROW)
++    }
++    // For soft edges and rounding.
++    let more = more + soft
++    let x0 = max2(d.x - more, r.now.x0)
++    let x1 = min2(d.x + d.w + more, r.now.x1)
++    let y0 = max2(d.y - more, r.now.y0)
++    let y1 = min2(d.y + d.h + more, r.now.y1)
++    if x0 >= x1 || y0 >= y1 { return .None }
++    .Some((row(std.f32.floor(y0)), row(std.f32.ceil(y1))))
++}
++
++priv fn Reel.quiet(mut r: Reel, move s: Step) {
++    r.steps.push(move s)
++    r.traces.push(Trace { y0: 0, y1: 0, mark: 0 })
++}
++
++priv fn Reel.note(mut r: Reel, move s: Step, at: (i32, i32), mark: u64) {
++    r.steps.push(move s)
++    r.traces.push(Trace { y0: at.0, y1: at.1, mark: stir(mark, r.state()) })
++}
++
++/// The rows of the clip.
++priv fn Reel.whole(r: Reel) -> (i32, i32) { (row(std.f32.floor(r.now.y0)), row(std.f32.ceil(r.now.y1))) }
++
++/// Whether drawing with it changes only what lies under the drawing.
++priv fn stays(b: raster.Blend) -> bool { !(b is .SrcIn | .SrcOut | .DstIn | .DstAtop | .Copy) }
++
++/// Whether these filters can fill an empty layer.
++priv fn floods(l: Vec<raster.Filter>) -> bool {
++    for i in 0..l.len() {
++        match l[i] {
++            .Noise(_) => return true
++            .Matrix(m) => { if m[19] != 0.0 { return true } }
++            .LinearMatrix(m) => { if m[19] != 0.0 { return true } }
++            _ => {}
++        }
++    }
++    false
++}
++
++fn Reel.is_blank(r: Reel) -> bool {
++    for i in 0..r.traces.len() { if r.traces[i].y1 > r.traces[i].y0 { return false } }
++    true
++}
++
++/// Whether the rest could go on in a recording of its own: no clip and no layer is open.
++priv fn Reel.is_plain(r: Reel) -> bool {
++    if !r.open.is_empty() { return false }
++    for i in 0..r.held.len() { if r.held[i] != r.now { return false } }
++    true
++}
++
++/// An empty recording that goes on where `r` is, moved up by `dx` and `dy`.
++priv fn Reel.next(r: Reel, dx: f32, dy: f32) -> Reel {
++    let n = Reel.new()
++    n.x = r.x
++    n.y = r.y
++    n.w = r.w
++    n.h = r.h
++    n.concat(translate(0.0 - dx, 0.0 - dy).mul(r.now.m))
++    for _ in 0..r.held.len() { n.save() }
++    n
++}
++
++fn Reel.save(mut r: Reel) {
++    r.held.push(r.now)
++    r.quiet(.Save)
++}
++
++fn Reel.restore(mut r: Reel) {
++    let .Some(h) = r.held.try_pop() else { return }
++    r.now = h
++    // Nothing was drawn since: leave the whole of it out.
++    let n = r.steps.len()
++    while n > 0 && !(r.steps[n - 1] is .Save) && r.steps[n - 1] is .Concat(_) | .Clip(_) | .ClipPath(_, _) { n -= 1 }
++    if n > 0 && r.steps[n - 1] is .Save {
++        r.steps.truncate(n - 1)
++        r.traces.truncate(n - 1)
++        return
++    }
++    r.quiet(.Restore)
++}
++
++fn Reel.concat(mut r: Reel, m: base.Affine) {
++    r.now.m = r.now.m.mul(m)
++    r.quiet(.Concat(m))
++}
++
++priv fn Reel.narrow(mut r: Reel, b: base.Rect) {
++    let d = map_rect(r.now.m, b)
++    if !d.x.is_finite() || !d.y.is_finite() || !d.w.is_finite() || !d.h.is_finite() { return }
++    r.now.x0 = max2(r.now.x0, d.x - 1.0)
++    r.now.y0 = max2(r.now.y0, d.y - 1.0)
++    r.now.x1 = min2(r.now.x1, d.x + d.w + 1.0)
++    r.now.y1 = min2(r.now.y1, d.y + d.h + 1.0)
++}
++
++fn Reel.clip_rect(mut r: Reel, b: base.Rect) {
++    r.narrow(b)
++    // The box above is a little wider than the clip, so the clip itself counts too.
++    r.now.shape = mix_box(stir(r.now.shape, 11), r.now.m, b)
++    r.quiet(.Clip(b))
++}
++
++fn Reel.clip_path(mut r: Reel, p: raster.Path, rule: raster.FillRule) {
++    r.narrow(p.bounds())
++    r.now.shape = mix_path(stir(r.now.shape, if rule is .EvenOdd { 12u64 } else { 13u64 }), r.now.m, p)
++    r.quiet(.ClipPath(p.clone(), rule))
++}
++
++fn Reel.fill_rect(mut r: Reel, b: base.Rect, c: base.Color) {
++    if c.a == 0 { return }
++    let .Some(at) = r.rows(b, 0.0, 0.0) else { return }
++    r.note(.Rect(b, c), at, stir(mix_box(21, r.now.m, b), color_bits(c)))
++}
++
++fn Reel.fill(mut r: Reel, p: raster.Path, rule: raster.FillRule, s: raster.Source, blend: raster.Blend) {
++    let .Some(at) = r.rows(p.bounds(), 0.0) else { return }
++    if !(blend is .SrcOver) { r.mixes = true }
++    if !stays(blend) { at = r.whole() }
++    let mark = stir(mix_source(mix_path(if rule is .EvenOdd { 22u64 } else { 23u64 }, r.now.m, p), r.now.m, s), blend_code(blend))
++    r.note(.Fill(p.clone(), rule, s.clone(), blend), at, mark)
++}
++
++/// How far a line can reach beyond its path, in its own units.
++priv fn overhang(st: raster.Stroke) -> f32 { st.width * 0.5 * max2(1.5, if st.join is .Miter { st.miter } else { 1.5 }) }
++
++fn Reel.stroke(mut r: Reel, p: raster.Path, st: raster.Stroke, s: raster.Source, blend: raster.Blend) {
++    let .Some(at) = r.rows(grow(p.bounds(), overhang(st)), 0.0) else { return }
++    if !(blend is .SrcOver) { r.mixes = true }
++    if !stays(blend) { at = r.whole() }
++    let mark = stir(mix_source(mix_stroke(mix_path(24, r.now.m, p), st), r.now.m, s), blend_code(blend))
++    r.note(.Stroke(p.clone(), st.clone(), s.clone(), blend), at, mark)
++}
++
++fn Reel.stroke_fixed(mut r: Reel, p: raster.Path, st: raster.Stroke, s: raster.Source, blend: raster.Blend, host: base.Affine) {
++    let .Some(at) = r.rows(p.bounds(), overhang(st) * scale_of(host)) else { return }
++    let mark = mix_affine(stir(mix_source(mix_stroke(mix_path(25, r.now.m, p), st), r.now.m, s), blend_code(blend)), host)
++    r.note(.StrokeFixed(p.clone(), st.clone(), s.clone(), blend, host), at, mark)
++}
++
++fn Reel.shadow(mut r: Reel, p: raster.Path, sigma: f32, c: base.Color) {
++    if c.a == 0 { return }
++    let .Some(at) = r.rows(p.bounds(), min2(sigma * scale_of(r.now.m), 128.0) * 3.0 + 4.0) else { return }
++    r.note(.Shadow(p.clone(), sigma, c), at, stir(mix_f(mix_path(26, r.now.m, p), sigma, 0.0), color_bits(c)))
++}
++
++fn Reel.push_layer(mut r: Reel, alpha: f32, blend: raster.Blend, move filters: Vec<raster.Filter>) {
++    if !(blend is .SrcOver) { r.mixes = true }
++    r.held.push(r.now)
++    r.open.push(r.steps.len().to_u32())
++    let reach = raster.reach_of(filters).to_f32()
++    let mark = stir(mix_filters(mix_f(27, alpha, 0.0), filters), blend_code(blend))
++    r.note(.Layer(alpha, blend, move filters), (0, 0), mark)
++    if reach > 0.0 {
++        // Filters pull in what lies outside the clip.
++        r.now.x0 -= reach
++        r.now.y0 -= reach
++        r.now.x1 += reach
++        r.now.y1 += reach
++    }
++}
++
++fn Reel.pop_layer(mut r: Reel) {
++    let .Some(first) = r.open.try_pop() else { return }
++    if r.held.try_pop() is .Some(h) { r.now = h }
++    let reach = 0
++    let full = false
++    if r.steps[first] is .Layer(_, blend, f) {
++        reach = raster.reach_of(f)
++        full = !stays(blend) || floods(f)
++    }
++    let all = r.traces[first]
++    let i = first.to_u64() + 1
++    while i < r.traces.len() {
++        let t = r.traces[i]
++        if t.y1 > t.y0 {
++            if all.y1 <= all.y0 { all.y0 = t.y0; all.y1 = t.y1 }
++            all.y0 = std.num.min(all.y0, t.y0)
++            all.y1 = std.num.max(all.y1, t.y1)
++            all.mark = stir(all.mark, t.mark)
++        }
++        i = if r.steps[i] is .Layer(_, _, _) { t.end.to_u64() + 1 } else { i + 1 }
++    }
++    if full {
++        let w = r.whole()
++        all.y0 = w.0
++        all.y1 = w.1
++    }
++    if all.y1 <= all.y0 {
++        r.steps.truncate(first.to_u64())
++        r.traces.truncate(first.to_u64())
++        return
++    }
++    all.y0 = std.num.max(all.y0 - reach, row(std.f32.floor(r.now.y0)))
++    all.y1 = std.num.min(all.y1 + reach, row(std.f32.ceil(r.now.y1)))
++    all.end = r.steps.len().to_u32()
++    r.traces[first] = all
++    r.quiet(.EndLayer)
++}
++
++fn Reel.copy_backdrop(mut r: Reel, b: base.Rect) {
++    let .Some(at) = r.rows(b, 0.0) else { return }
++    let reach = if r.open.is_empty() { 0 } else { match r.steps[r.open[r.open.len() - 1]] { .Layer(_, _, f) => raster.reach_of(f), _ => 0 } }
++    r.joins.push((at.0 - reach, at.1 + reach))
++    let d = map_rect(r.now.m, b)
++    r.panes.push((row(std.f32.floor(max2(d.x, r.now.x0))), at.0, row(std.f32.ceil(min2(d.right(), r.now.x1))), at.1))
++    r.note(.Backdrop(b), at, mix_box(28, r.now.m, b))
++}
++
++/// Draw a letter. `slot` stands for how it looks.
++fn Reel.cover(mut r: Reel, m: raster.Mask, slot: u64, x: i32, y: i32, c: base.Color) {
++    if c.a == 0 { return }
++    let y0 = std.num.max(y + m.y, row(std.f32.floor(r.now.y0)))
++    let y1 = std.num.min(y + m.y + m.h.to_i32(), row(std.f32.ceil(r.now.y1)))
++    if y0 >= y1 { return }
++    if (x + m.x).to_f32() >= r.now.x1 || (x + m.x + m.w.to_i32()).to_f32() <= r.now.x0 { return }
++    let ix = r.slots.lookup(slot) ?? NONE
++    if ix == NONE {
++        ix = r.masks.len().to_u32()
++        r.masks.push(m.clone())
++        r.slots.insert(slot, ix)
++    }
++    let place = x.to_u32().to_u64() | (y.to_u32().to_u64() << 32)
++    r.steps.push(.Cover(ix, x, y, c))
++    r.traces.push(Trace { y0, y1, mark: stir(stir(stir(slot, place), color_bits(c)), r.state()) })
++}
++
++priv fn Reel.needs_picture(mut r: Reel, key: u64, w: f32, h: f32) {
++    let k = scale_of(r.now.m)
++    for i in 0..r.uses.len() {
++        if r.uses[i].key == key {
++            r.uses[i].w = max2(r.uses[i].w, w * k)
++            r.uses[i].h = max2(r.uses[i].h, h * k)
++            return
++        }
++    }
++    r.uses.push(Use { key, w: w * k, h: h * k })
++}
++
++fn Reel.image(mut r: Reel, key: u64, dst: base.Rect, part: base.Rect, q: raster.Sampling, alpha: f32) {
++    let .Some(at) = r.rows(dst, 0.0) else { return }
++    r.needs_picture(key, dst.w / part.w, dst.h / part.h)
++    r.note(.Image(key, dst, part, q, alpha), at, mix_f(mix_rect(mix_box(stir(sampling_code(q), key), r.now.m, dst), part), alpha, 0.0))
++}
++
++fn Reel.tile(mut r: Reel, key: u64, area: base.Rect, tile: base.Rect, gap: base.Size, q: raster.Sampling, alpha: f32) {
++    let .Some(at) = r.rows(area, 0.0) else { return }
++    r.needs_picture(key, tile.w, tile.h)
++    let all = map_rect(r.now.m, area).intersect(rect(r.now.x0, r.now.y0, r.now.x1 - r.now.x0, r.now.y1 - r.now.y0))
++    let n = mix_box(mix_box(stir(sampling_code(q) + 8, key), base.IDENTITY, all), r.now.m, tile)
++    let mark = mix_f(mix_f(n, gap.w, gap.h), alpha, 0.0)
++    r.note(.Tile(key, area, tile, gap, q, alpha), at, mark)
++}
++
++fn Reel.pattern(mut r: Reel, p: raster.Path, rule: raster.FillRule, key: u64, m: base.Affine, q: raster.Sampling, alpha: f32) {
++    let .Some(at) = r.rows(p.bounds(), 0.0) else { return }
++    r.needs_picture(key, 1.0, 1.0)
++    let mark = mix_f(mix_box(stir(mix_path(if rule is .EvenOdd { 30u64 } else { 31u64 }, r.now.m, p), key), r.now.m.mul(m), rect(0.0, 0.0, 1.0, 1.0)), alpha, 0.0)
++    r.note(.Pattern(p.clone(), rule, key, m, q, alpha), at, mark)
++}
++
++/// Show the other document `f` with the top left corner of what it was recorded for at the top left of `dst`.
++fn Reel.film(mut r: Reel, move f: Reel, dst: base.Rect, scale: f32) {
++    let .Some(at) = r.rows(dst, 0.0) else { return }
++    let ix = r.films.len().to_u32()
++    let m = r.now.m
++    for i in 0..f.uses.len() { r.needs_picture(f.uses[i].key, f.uses[i].w / scale_of(m), f.uses[i].h / scale_of(m)) }
++    while f.cargo.try_pop() is .Some(c) { r.cargo.push(move c) }
++    let p = m.apply(dst.x, dst.y)
++    if m.b == 0.0 && m.c == 0.0 && (m.a - scale).abs() < 0.0001 && (m.d - scale).abs() < 0.0001 {
++        let dx = row(p.x.round()) - f.x
++        let dy = row(p.y.round()) - f.y
++        r.save()
++        r.clip_rect(dst)
++        let own = f.mixes
++        r.films.push(move f)
++        r.note(.Film(ix, dx, dy, own), at, 33)
++        r.restore()
++        return
++    }
++    r.films.push(move f)
++    r.note(.Still(ix, dst), at, mix_box(34, r.now.m, dst))
++}
++
++priv fn sampling_code(q: raster.Sampling) -> u64 { match q { .Nearest => 40u64, .Smooth => 41u64, .Linear => 42u64, .Cubic => 43u64 } }
++
++priv fn blend_code(b: raster.Blend) -> u64 {
++    match b {
++        .SrcOver => 0u64, .SrcIn => 1u64, .SrcOut => 2u64, .SrcAtop => 3u64, .DstOver => 4u64, .DstIn => 5u64, .DstOut => 6u64
++        .DstAtop => 7u64, .Xor => 8u64, .Copy => 9u64, .Lighter => 10u64, .Multiply => 11u64, .Screen => 12u64, .Overlay => 13u64
++        .Darken => 14u64, .Lighten => 15u64, .ColorDodge => 16u64, .ColorBurn => 17u64, .HardLight => 18u64, .SoftLight => 19u64
++        .Difference => 20u64, .Exclusion => 21u64, .Hue => 22u64, .Saturation => 23u64, .Color => 24u64, .Luminosity => 25u64
++    }
++}
++
++/// Stands for all that shows in rows `y0..y1`: equal marks, equal pixels.
++pub fn Reel.mark(r: Reel, y0: i32, y1: i32) -> u64 {
++    let h: u64 = 1
++    let i: u64 = 0
++    while i < r.traces.len() {
++        let t = r.traces[i]
++        if t.y0 < y1 && t.y1 > y0 && t.y1 > t.y0 {
++            h = stir(h, t.mark)
++            match r.steps[i] {
++                .Film(k, dx, dy, _) => { h = stir(stir(h, dx.to_u32().to_u64()), r.films[k].mark(y0 - dy, y1 - dy)) }
++                .Still(k, _) => { h = stir(h, r.films[k].mark(0 - 1_000_000_000, 1_000_000_000)) }
++                _ => {}
++            }
++        }
++        i = if r.steps[i] is .Layer(_, _, _) && t.end != 0 { t.end.to_u64() + 1 } else { i + 1 }
++    }
++    h
++}
++
++/// `y0..y1` and all rows that have to be painted together with them.
++pub fn Reel.joined(r: Reel, y0: i32, y1: i32) -> (i32, i32) {
++    let a = y0
++    let b = y1
++    loop {
++        let more = false
++        for i in 0..r.joins.len() {
++            let j = r.joins[i]
++            if j.0 < b && j.1 > a && (j.0 < a || j.1 > b) {
++                a = std.num.min(a, j.0)
++                b = std.num.max(b, j.1)
++                more = true
++            }
++        }
++        if !more { return (a, b) }
++    }
++    (a, b)
++}
++
++
++
++/// Draw what shows on a surface that starts at row `top` of the page and is as high as `c`.
++pub fn Reel.play(r: Reel, mut c: raster.Canvas, left: i32, top: i32, stock: Map<u64, raster.Bitmap>) {
++    r.play_part(mut c, left, top, 0, 0, stock)
++}
++
++/// `more`: how far beyond the surface the layers reach that are open already.
++priv fn Reel.play_part(r: Reel, mut c: raster.Canvas, left: i32, top: i32, more: i32, depth: u32, stock: Map<u64, raster.Bitmap>) {
++    if depth > 16 { return }
++    let home = translate(0.0 - left.to_f32(), 0.0 - top.to_f32())
++    let end = top + c.h.to_i32()
++    // How far beyond the surface a layer that is open reaches, for each.
++    let reach: Vec<i32> = [more]
++    c.save()
++    c.set_transform(home)
++    let i: u64 = 0
++    while i < r.steps.len() {
++        let t = r.traces[i]
++        let far = reach[reach.len() - 1]
++        let seen = t.y0 < end + far && t.y1 > top - far
++        match r.steps[i] {
++            .Save => c.save()
++            .Restore => c.restore()
++            .Concat(m) => c.concat(m)
++            .Clip(b) => c.clip_rect(b)
++            .ClipPath(p, rule) => c.clip_path(p, rule)
++            .Layer(alpha, blend, filters) => {
++                if !seen { i = t.end.to_u64() + 1; continue }
++                reach.push(far + raster.reach_of(filters))
++                c.push_layer(alpha, blend, filters.clone())
++            }
++            .EndLayer => { let _ = reach.try_pop(); c.pop_layer() }
++            .Film(k, dx, dy, own) => {
++                if !seen { i += 1; continue }
++                if own { c.push_layer(1.0, .SrcOver, []) }
++                r.films[k].play_part(mut c, left - dx, top - dy, far, depth + 1, stock)
++                if own { c.pop_layer() }
++            }
++            .Still(k, dst) => {
++                if !seen { i += 1; continue }
++                let f: view Reel = r.films[k]
++                let b = raster.Canvas.new(f.w, f.h)
++                b.bound_work()
++                f.play_part(mut b, f.x, f.y, 0, depth + 1, stock)
++                draw_bitmap(mut c, b.finish(), dst, rect(0.0, 0.0, 1.0, 1.0), .Smooth, 1.0)
++            }
++            _ => { if seen { r.draw(mut c, i, home, left, top, stock) } }
++        }
++        i += 1
++    }
++    c.restore()
++}
++
++priv fn Reel.draw(r: Reel, mut c: raster.Canvas, i: u64, home: base.Affine, left: i32, top: i32, stock: Map<u64, raster.Bitmap>) {
++    match r.steps[i] {
++        .Rect(b, color) => c.fill_rect(b, color)
++        .Fill(p, rule, s, blend) => c.fill(p, rule, s, blend)
++        .Stroke(p, st, s, blend) => c.stroke(p, st, s, blend)
++        .StrokeFixed(p, st, s, blend, host) => c.stroke_fixed(p, st, s, blend, home.mul(host))
++        .Shadow(p, sigma, color) => c.shadow(p, sigma, color)
++        .Backdrop(b) => c.copy_backdrop(b)
++        .Cover(m, x, y, color) => c.draw_coverage(r.masks[m], x - left, y - top, color)
++        .Image(key, dst, part, q, alpha) => {
++            if stock.get_view(key) is .Some(bm) { draw_bitmap(mut c, bm, dst, part, q, alpha) }
++        }
++        .Tile(key, area, tile, gap, q, alpha) => {
++            if stock.get_view(key) is .Some(bm) { c.tile(bm, area, tile, gap, q, alpha, .SrcOver) }
++        }
++        .Pattern(p, rule, key, m, q, alpha) => {
++            if stock.get_view(key) is .Some(bm) { c.fill_pattern(p, rule, bm, m, true, true, q, alpha, .SrcOver) }
++        }
++        _ => {}
++    }
++}
++
++priv fn glyph_mark(k: GlyphKey) -> u64 {
++    stir(stir(51, k.face.to_u64() | (k.glyph.to_u64() << 32)), k.size.to_u64() | (k.how.to_u64() << 32))
++}
++
++/// Note a picture that was made just now.
++priv fn still(mut p: Painter, move bm: raster.Bitmap) -> u64 {
++    let key = pixel_key(bm)
++    send(mut p, key, .Pixels(move bm))
++    key
++}
++
++/// Hand over a picture, unless that happened before.
++priv fn send(mut p: Painter, key: u64, move what: Cargo) {
++    if p.cache.sent.contains(key) { return }
++    p.cache.sent.insert(key)
++    p.c.reel.cargo.push((key, move what))
++}
++
++/// The key of picture `ix`, once it is on its way to the threads that draw. An SVG image has none.
++priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
++    match images.items[ix] {
++        .Pixels(bm) => {
++            let key = stir(stir(p.cache.salt ^ 52, ix.to_u64()), images.stamps.lookup(ix) ?? 0)
++            if !p.cache.sent.contains(key) { send(mut p, key, .Pixels(bm.clone())) }
++            .Some(key)
++        }
++        .Encoded(e) => {
++            let key = stir(p.cache.salt ^ 53, ix.to_u64())
++            if !p.cache.sent.contains(key) { send(mut p, key, .File(e.clone())) }
++            .Some(key)
++        }
++        _ => .None
++    }
++}
++
++/// All that shows of a document: recordings from the bottom up, some of which move when it scrolls.
++pub struct Film {
++    pub parts: Vec<Reel> = []
++    /// Something in it stays in place while the page scrolls, and couldn't be told apart: only the page itself can say
++    /// how it looks elsewhere.
++    pub locked: bool = false
++    /// Another number means that the pictures' keys mean something else.
++    pub salt: u64 = 0
++}
++
++/// Which items stay in the window while the page scrolls.
++priv fn pinned_items(v: View, area: base.Rect) -> Set<u32> {
++    let out: Set<u32> = Set.new()
++    for i in 0..v.tree.pins.len() {
++        let pin = v.tree.pins[i]
++        if pin.port != 0 || pin.box >= v.scene.layer.len() { continue }
++        let ix = v.scene.layer[pin.box]
++        if ix == NONE || ix == 0 || v.scene.items[ix].box != pin.box { continue }
++        if !pin.fixed {
++            // A sticky box moves with the page until it reaches its edge of the window.
++            let r = v.tree.page_rect(pin.box)
++            let top = (r.y - v.shown.y - pin.inset.t).abs() < 0.6
++            let end = (v.shown.y + v.shown.h - r.y - r.h - pin.inset.b).abs() < 0.6
++            if !top && !end { continue }
++        }
++        if v.scene.items[ix].reach.intersect(area).is_empty() { continue }
++        out.insert(ix)
++    }
++    out
++}
++
++/// More than any page.
++const VAST: base.Rect = base.Rect { x: -1_000_000.0, y: -1_000_000.0, w: 2_000_000.0, h: 101_000_000.0 }
++
++/// Like `render_with`, but only notes what to draw, for `o.clip` in device pixels of the whole page. `films` are the
++/// documents inside this one, by the picture that stands for each.
++///
++/// `shown`: the part in the window, for a page whose pinned boxes are to be recorded apart. Empty for any other.
++pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images,
++            o: Options, move films: Map<u32, Reel>, shown: base.Rect = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) -> Film {
++    let scale = if o.scale > 0.0 && o.scale.is_finite() { o.scale } else { 1.0 }
++    let x = std.f32.floor(sane(o.clip.x) * scale + 0.5)
++    let y = std.f32.floor(sane(o.clip.y) * scale + 0.5)
++    let w = clamp3(std.f32.ceil(o.clip.w * scale - 0.01), 1.0, 65_535.0)
++    let h = clamp3(std.f32.ceil(o.clip.h * scale - 0.01), 1.0, 131_072.0)
++    let area = rect(x, y, w, h)
++    let start = Reel.new()
++    start.x = x.to_i32()
++    start.y = y.to_i32()
++    start.w = w.to_u32()
++    start.h = h.to_u32()
++    if !valid_links(tree, doc, styles) {
++        start.fill_rect(area, o.backdrop)
++        return Film { parts: [move start] }
++    }
++    if cache.salt == 0 { cache.salt = std.perf.now_ns() }
++    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
++    let scene = take_scene(mut cache, key, tree, doc, styles)
++    let v = View { tree, doc, css: styles, images, scene, scale, shown }
++    let pinned = if shown.is_empty() { Set.new() } else { pinned_items(v, o.clip) }
++    let p = Painter {
++        c: Device { canvas: raster.Canvas.new(1, 1), film: true, reel: move start }
++        cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
++        cull: area, states: [], depth: 0, text_mask: false, films: move films, film_scale: scale, pinned: move pinned
++    }
++    concat(mut p, scaling(scale, scale))
++    let page = p.cull
++    let backdrop = if scene.dark_canvas && o.backdrop == base.WHITE {
++        css.resolve_color(.Kw(css.kw.CANVAS), css.ColorCtx { dark: true }).c
++    } else { o.backdrop }
++    // The same for every part of the page, so that a recording of the next part has equal marks.
++    p.c.fill_rect(VAST, backdrop)
++    if tree.boxes.len() > 0 {
++        paint_canvas(mut p, mut db, v, page)
++        paint_item(mut p, mut db, v, 0, 0)
++    }
++    p.cache.pending.clear()
++    cache = move p.cache
++    if key != 0 {
++        cache.scene_key = key
++        cache.cached_scene = .Some(move scene)
++    }
++    let parts = move p.parts
++    parts.push(move p.c.reel)
++    Film { parts: move parts, locked: p.locked, salt: cache.salt }
++}
++
++/// Paint item `ix`, which stays in the window, in a recording of its own.
++priv fn paint_pinned(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_box: u32) {
++    let _ = p.pinned.remove(ix)
++    if !p.c.reel.is_plain() {
++        p.locked = true
++        paint_item(mut p, mut db, v, ix, base_box)
++        return
++    }
++    let dx = std.f32.floor(v.shown.x * v.scale + 0.5)
++    let dy = std.f32.floor(v.shown.y * v.scale + 0.5)
++    let under = p.c.reel.next(0.0, 0.0)
++    let apart = p.c.reel.next(dx, dy)
++    apart.fixed = true
++    // What is painted next stays above it, and moves again.
++    p.parts.push(std.mem.replace(mut p.c.reel, move apart))
++    let m = p.m
++    p.m = translate(0.0 - dx, 0.0 - dy).mul(m)
++    paint_item(mut p, mut db, v, ix, base_box)
++    p.m = m
++    p.parts.push(std.mem.replace(mut p.c.reel, move under))
++}
++
++/// Whether a pane shows in these rows.
++pub fn Reel.has_panes(r: Reel, y0: i32, y1: i32) -> bool {
++    for i in 0..r.panes.len() { if r.panes[i].1 < y1 && r.panes[i].3 > y0 { return true } }
++    false
++}
++
++/// The keys of all pictures in these rows.
++pub fn Reel.pictures(r: Reel, y0: i32, y1: i32, mut out: Set<u64>) {
++    for i in 0..r.steps.len() {
++        let t = r.traces[i]
++        if t.y0 >= y1 || t.y1 <= y0 { continue }
++        match r.steps[i] {
++            .Image(key, _, _, _, _) => out.insert(key)
++            .Tile(key, _, _, _, _, _) => out.insert(key)
++            .Pattern(_, _, key, _, _, _) => out.insert(key)
++            .Film(k, _, dy, _) => r.films[k].pictures(y0 - dy, y1 - dy, mut out)
++            .Still(k, _) => r.films[k].pictures(0 - 1_000_000_000, 1_000_000_000, mut out)
++            _ => {}
++        }
++    }
++}
+--- /dev/null
++++ b/pkg/paint/reel_tests.blood
+@@ -0,0 +1,94 @@
++namespace paint
++
++priv fn stock_of(l: Film) -> Map<u64, raster.Bitmap> {
++    let stock: Map<u64, raster.Bitmap> = Map.new()
++    for i in 0..l.parts.len() {
++        for k in 0..l.parts[i].cargo.len() {
++            if l.parts[i].cargo[k].1 is .Pixels(b) { stock.insert(l.parts[i].cargo[k].0, b.clone()) }
++        }
++    }
++    stock
++}
++
++/// A long striped page with a header that stays in place, a box above it and one below.
++priv fn long_page() -> Page {
++    let pg = page(60.0, 80.0)
++    pg.t.boxes[0].h = 400.0
++    let body = add_box(mut pg, 1, "body", rect(0.0, 0.0, 60.0, 400.0), rgb(240, 240, 240))
++    for i in 0..10 {
++        let _ = add_box(mut pg, body, "div", rect(0.0, i.to_f32() * 40.0, 60.0, 20.0), rgb((i * 20).to_u8(), 90, 30))
++    }
++    let head = add_box(mut pg, body, "header", rect(0.0, 0.0, 60.0, 16.0), rgb(0, 0, 200))
++    pg.s.pool[head].position = .Fixed
++    pg.s.pool[head].opacity = 0.5
++    pg.t.pins.push(layout.Pin { box: head, port: 0, x: 0.0, y: 0.0, inset: base.Edges { l: 0.0, t: 0.0, r: 0.0, b: 0.0 }, fixed: true })
++    let above = add_box(mut pg, body, "div", rect(30.0, 60.0, 20.0, 20.0), rgb(255, 0, 0))
++    pg.s.pool[above].position = .Absolute
++    pg.s.pool[above].z_index = .Some(3)
++    pg
++}
++
++test "a header that stays in place is recorded apart, and scrolling changes nothing that was painted" {
++    let pg = long_page()
++    let cache = Cache.new()
++    let marks: Vec<u64> = []
++    for at in [0.0f32, 57.0f32] {
++        pg.t.repin(base.Point { x: 0.0, y: at })
++        let shown = rect(0.0, at, 60.0, 80.0)
++        let whole = render(pg.t, pg.d, pg.s, mut pg.db, pg.im, Options { clip: shown })
++        let l = film(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, Options { clip: rect(0.0, 0.0, 60.0, 400.0) }, Map.new(), shown)
++        assert !l.locked
++        assert l.parts.len() == 3
++        assert l.parts[1].fixed && !l.parts[0].fixed && !l.parts[2].fixed
++        let stock = stock_of(l)
++        let c = raster.Canvas.new(60, 80)
++        for i in 0..l.parts.len() { l.parts[i].play(mut c, 0, if l.parts[i].fixed { 0 } else { at.to_i32() }, stock) }
++        let b = c.finish()
++        for i in 0..b.px.len() {
++            let d = b.px[i].to_i32() - whole.px[i].to_i32()
++            assert d <= 1 && d >= -1
++        }
++        for i in 0..l.parts.len() { for k in 0i32..6 { marks.push(l.parts[i].mark(k * 64, k * 64 + 64)) } }
++    }
++    for i in 0..18 { assert marks[i] == marks[i + 18] }
++    // An empty strip has the mark of nothing.
++    assert marks[8] == Reel.new().mark(0, 64)
++    assert marks[6] != marks[8]
++}
++
++test "a change marks only the strips it shows in" {
++    let pg = long_page()
++    let cache = Cache.new()
++    let o = Options { clip: rect(0.0, 0.0, 60.0, 400.0) }
++    let one = film(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o, Map.new())
++    pg.s.pool[6].background = rgb(1, 2, 3)
++    let two = film(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o, Map.new())
++    let changed: Vec<i32> = []
++    for k in 0i32..10 { if one.parts[0].mark(k * 40, k * 40 + 40) != two.parts[0].mark(k * 40, k * 40 + 40) { changed.push(k) } }
++    assert changed.len() == 1
++}
++
++test "another document is drawn inside the page, scrolled as it is" {
++    let inner = page(40.0, 200.0)
++    let body = add_box(mut inner, 1, "body", rect(0.0, 0.0, 40.0, 200.0), rgb(10, 200, 10))
++    let _ = add_box(mut inner, body, "div", rect(0.0, 100.0, 20.0, 10.0), base.BLACK)
++    let cache = Cache.new()
++    let made = film(mut cache, inner.t, inner.d, inner.s, mut inner.db, inner.im, Options { clip: rect(0.0, 90.0, 40.0, 30.0), backdrop: base.TRANSPARENT }, Map.new())
++    let outer = page(80.0, 60.0)
++    let b = add_box(mut outer, 1, "iframe", rect(20.0, 10.0, 40.0, 30.0), base.TRANSPARENT)
++    outer.t.boxes[b].kind = .Replaced
++    let ix = outer.im.add_node(outer.t.boxes[b].node, .Pixels(raster.Bitmap.new(40, 30)))
++    let films: Map<u32, Reel> = Map.new()
++    let parts = move made.parts
++    if parts.try_pop() is .Some(r) { films.insert(ix, move r) }
++    let l = film(mut cache, outer.t, outer.d, outer.s, mut outer.db, outer.im, Options { clip: rect(0.0, 0.0, 80.0, 60.0) }, move films)
++    let c = raster.Canvas.new(80, 60)
++    l.parts[0].play(mut c, 0, 0, stock_of(l))
++    let bm = c.finish()
++    assert pixel(bm, 5, 5) == base.WHITE
++    assert pixel(bm, 21, 12) == rgb(10, 200, 10)
++    assert pixel(bm, 21, 22) == base.BLACK
++    assert pixel(bm, 45, 22) == rgb(10, 200, 10)
++    assert pixel(bm, 21, 41) == base.WHITE
++    assert pixel(bm, 61, 22) == base.WHITE
++}
+--- a/pkg/paint/render.blood
++++ b/pkg/paint/render.blood
+@@ -6,6 +6,10 @@ pub struct Cache {
+     /// Selected byte interval for each text node; refreshed by the page before painting.
+     pub selection: Map<u32,(u32,u32)> = Map.new()
+     priv glyphs: Glyphs
++    /// Tells this cache's pictures from another's.
++    priv salt: u64 = 0
++    /// Pictures the drawing threads have.
++    priv sent: Set<u64> = Set.new()
+     priv strikes: Map<GlyphKey,Strike> = Map.new()
+     priv strike_bytes: u64 = 0
+     /// Decoded pixels by index in `Images.items`.
+@@ -29,6 +33,15 @@ pub fn Cache.forget_scene(mut c: Cache) {
+     c.scene_armed = false
+ }
+ 
++/// Fonts arrived: letters drawn so far may look different, pictures don't.
++pub fn Cache.forget_text(mut c: Cache) {
++    c.glyphs = new_glyphs()
++    c.strikes = Map.new()
++    c.strike_bytes = 0
++    c.vectors = Map.new()
++    c.forget_scene()
++}
++
+ /// Documents share a cache, and animations restyle without a new version.
+ /// Opts `c` into Scene reuse; direct `render_with` callers without layout/style
+ /// invalidation leave the cache unarmed and rebuild the Scene on each call.
+@@ -58,6 +71,12 @@ priv struct Painter {
+     /// Drawing the mask for `background-clip: text`: text only, all of it black.
+     text_mask: bool
+     lcd: bool = false
++    /// Documents inside this one by the picture that stands for them, and the device pixels per CSS pixel in them.
++    films: Map<u32, Reel> = Map.new()
++    film_scale: f32 = 1.0
++    pinned: Set<u32> = Set.new()
++    parts: Vec<Reel> = []
++    locked: bool = false
+ }
+ 
+ /// Boxes nested deeper than this aren't painted, so a hostile page can't run the stack out.
+@@ -141,15 +160,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
+     } else { raster.Canvas.new(w, h) }
+     canvas.bound_work()
+     let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
+-    let scene = if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
+-        match std.mem.replace(mut cache.cached_scene, .None) {
+-            .Some(sc) => move sc
+-            .None => build(tree, doc, styles)
+-        }
+-    } else {
+-        cache.cached_scene = .None
+-        build(tree, doc, styles)
+-    }
++    let scene = take_scene(mut cache, key, tree, doc, styles)
+     let v = View { tree, doc, css: styles, images, scene, scale }
+     let p = Painter {
+         c: Device { canvas: move canvas }, cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
+@@ -186,6 +197,19 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
+     p.c.canvas.finish()
+ }
+ 
++/// The scene of an earlier picture if it still fits, or a new one.
++priv fn take_scene(mut cache: Cache, key: u64, tree: layout.Tree, doc: dom.Document, styles: css.Styles) -> Scene {
++    if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
++        match std.mem.replace(mut cache.cached_scene, .None) {
++            .Some(sc) => move sc
++            .None => build(tree, doc, styles)
++        }
++    } else {
++        cache.cached_scene = .None
++        build(tree, doc, styles)
++    }
++}
++
+ priv fn save(mut p: Painter) {
+     p.c.save()
+     p.states.push(State { m: p.m, cull: p.cull })
+@@ -266,6 +290,7 @@ priv fn positioned_clip(mut p:Painter,v:View,b:u32) -> bool {
+ priv fn paint_item(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_box: u32) {
+     if ix != 0 && !sees(p, v.scene.items[ix].reach) { return }
+     if p.depth >= MAX_DEPTH { return }
++    if p.c.film && p.pinned.contains(ix) { paint_pinned(mut p, mut db, v, ix, base_box); return }
+     p.depth += 1
+     let b = v.scene.items[ix].box
+     if v.scene.items[ix].changes_canvas {
+@@ -640,14 +665,14 @@ pub fn color_filter(f: css.Filter) -> [f32; 20] {
+ /// Sample the already-painted backdrop, not the contents of the new group.
+ /// Reflect the input at the border and round only the output clip.
+ priv fn backdrop(mut p: Painter,v: View,s: css.ComputedStyle,r: base.Rect) {
+-    if p.c.record || !sees(p,r) || p.c.canvas.pixels().px.len() > 64_000_000 { return }
++    if p.c.record || !sees(p,r) || (!p.c.film && p.c.canvas.pixels().px.len() > 64_000_000) { return }
+     let filters = filters_of(p,v,s.backdrop_filters,r)
+     save(mut p)
+     clip_box(mut p,radii(v.css,s,r,r))
+     // In a group of its own (`isolation`, an opacity) the canvas is clear where nothing was drawn. Laid over it, the
+     // blurred copy would let the sharp original through.
+     p.c.push_layer(s.opacity,if s.opacity >= 1.0 { .Copy } else { .SrcOver },move filters)
+-    p.c.canvas.copy_backdrop(r)
++    if p.c.film { p.c.reel.copy_backdrop(r) } else { p.c.canvas.copy_backdrop(r) }
+     p.c.pop_layer()
+     restore(mut p)
+ }
+--- a/pkg/paint/render_tests.blood
++++ b/pkg/paint/render_tests.blood
+@@ -71,7 +71,47 @@ priv fn add_box(mut pg: Page, parent: u32, tag: str, r: base.Rect, color: base.C
+ 
+ priv fn shot(mut pg: Page) -> raster.Bitmap {
+     let o = Options { clip: rect(0.0, 0.0, pg.t.viewport.w, pg.t.viewport.h) }
+-    render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
++    let whole = render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
++    // Drawn later and in strips, it has to look the same.
++    let cache = Cache.new()
++    let made = film(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o, Map.new())
++    let reel: view Reel = made.parts[0]
++    for high in [7u32, 64u32] {
++        let same = strips_differ(reel, whole, high)
++        assert same <= 1
++    }
++    whole
++}
++
++/// The largest difference between `whole` and the same drawn from `reel` in strips.
++priv fn strips_differ(reel: Reel, whole: raster.Bitmap, high: u32) -> u32 {
++    let stock: Map<u64, raster.Bitmap> = Map.new()
++    for i in 0..reel.cargo.len() {
++        let key = reel.cargo[i].0
++        match reel.cargo[i].1 {
++            .Pixels(b) => stock.insert(key, b.clone())
++            .File(e) => {
++                for u in reel.uses { if u.key == key { stock.insert(key, e.decode(u.w, u.h) ?? raster.Bitmap { w: 0, h: 0, px: [] }) } }
++            }
++        }
++    }
++    let most: u32 = 0
++    let top: u32 = 0
++    while top < whole.h {
++        let (from, to) = reel.joined(top.to_i32(), (top + high).to_i32())
++        let c = raster.Canvas.new(whole.w, (to - from).to_u32())
++        reel.play(mut c, 0, from, stock)
++        let b = c.finish()
++        for y in top..std.num.min(top + high, whole.h) {
++            for x in 0..whole.w * 4 {
++                let p = whole.px[(y * whole.w * 4 + x).to_u64()].to_u32()
++                let q = b.px[((y.to_i32() - from).to_u32() * whole.w * 4 + x).to_u64()].to_u32()
++                most = std.num.max(most, if p > q { p - q } else { q - p })
++            }
++        }
++        top += high
++    }
++    most
+ }
+ 
+ priv fn pixel(b: raster.Bitmap, x: u32, y: u32) -> base.Color {
+--- a/pkg/paint/scene.blood
++++ b/pkg/paint/scene.blood
+@@ -13,6 +13,8 @@ priv struct View {
+     images: view Images
+     scene: view Scene
+     scale: f32
++    /// The part of the page in the window, if boxes that stay there are recorded apart.
++    shown: base.Rect = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+ }
+ 
+ /// A box that's painted on its own in stacking order: a stacking context, or a positioned box with
+--- a/pkg/paint/servers.blood
++++ b/pkg/paint/servers.blood
+@@ -111,6 +111,11 @@ priv fn svg_pattern(mut p: Painter,mut db: fonts.FontDb,g: Svg,n: base.NodeId,a:
+     let bm = tile.c.canvas.finish()
+     let transform = read_transforms(attr(d,n,"patternTransform")) ?? base.IDENTITY
+     if p.c.record { p.c.ops.push(.Pattern(q.clone(),a.rule,move bm,transform.mul(translate(x,y)).mul(scaling(w/dw,h/dh)),a.fill_alpha)); return }
++    if p.c.film {
++        let key = still(mut p, move bm)
++        p.c.reel.pattern(q,a.rule,key,transform.mul(translate(x,y)).mul(scaling(w/dw,h/dh)),.Smooth,a.fill_alpha)
++        return
++    }
+     p.c.canvas.fill_pattern(q,a.rule,bm,transform.mul(translate(x,y)).mul(scaling(w/dw,h/dh)),true,true,.Smooth,a.fill_alpha,.SrcOver)
+ }
+ 
+--- a/pkg/paint/text.blood
++++ b/pkg/paint/text.blood
+@@ -226,6 +226,10 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
+             slot = p.cache.glyphs.index.lookup(key) ?? NONE
+             if slot == NONE { slot = add_glyph(mut p.cache.glyphs,mut db,key,run,size,sub,level) }
+         }
++        if p.c.film {
++            p.c.reel.cover(p.cache.glyphs.masks[slot],glyph_mark(key),ix.to_i32(),iy,color)
++            continue
++        }
+         p.c.canvas.draw_coverage(p.cache.glyphs.masks[slot],ix.to_i32(),iy,color)
+     }
+ }
+--- a/pkg/raster/filter.blood
++++ b/pkg/raster/filter.blood
+@@ -670,3 +670,10 @@ fn scan_mask(mut s: Scan, p: Path, m: base.Affine, rule: FillRule) -> Mask {
+     }
+     out
+ }
++
++/// How many pixels away `filters` can take from or add to, in any direction.
++pub fn reach_of(filters: Vec<Filter>) -> i32 {
++    if filters.is_empty() { return 0 }
++    let r = filter_reach(filters)
++    imax(imax(r.x0, r.x1), imax(r.y0, r.y1)) + 1
++}

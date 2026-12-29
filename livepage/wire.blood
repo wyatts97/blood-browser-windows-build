@@ -4,7 +4,7 @@
 /// text starts with its `u32` length. Positions are in CSS pixels, sizes in screen pixels.
 namespace livepage
 
-pub const VERSION: u32 = 5
+pub const VERSION: u32 = 6
 pub const MAX_MESSAGE: u64 = 1_048_576
 
 @derive(Copy, Eq, Show) pub struct BadMessage {}
@@ -24,8 +24,8 @@ pub enum Command {
     Key { down: bool, repeat: bool, mods: u8, vk: u32, location: u8, key: str, code: str, text: str }
     /// Text that no single key made: pasted, or composed in an input method.
     Text(str)
-    /// The window has shown this picture and is done with the one before.
-    Shown(u8)
+    /// The thread that draws is done with the last recording.
+    Drawn
     /// Asks for the selected text.
     Copy
     Quit
@@ -41,7 +41,13 @@ pub enum Command {
     CancelFile(u64)
     /// Puts this many CSS pixels above the window: the scrollbar was moved.
     ScrollTo(f32)
+    /// The window scrolled the page by itself, to this row of its own pixels. The rest is about the wheel, for scripts.
+    Rolled { top: i32, x: f32, y: f32, dy: f32 }
 }
+
+/// For the thread that draws, which gets them from the reader: `Taken` is the window's strips' `epoch`, then places.
+const TAKEN: u8 = 19
+const ROLLED: u8 = 20
 
 pub const SHIFT: u8 = 1
 pub const CTRL: u8 = 2
@@ -116,7 +122,7 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
             .Key { down, repeat, mods, vk, location, key, code, text: get_text(b, mut r)? }
         }
         8 => .Text(get_text(b, mut r)?)
-        9 => .Shown(get_u8(b, mut r)?)
+        9 => { let _ = get_u8(b, mut r)?; .Drawn }
         10 => .Copy
         11 => .Quit
         12 => .Visible(get_u8(b, mut r)? != 0)
@@ -124,6 +130,12 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
         14 => .Find { text: get_text(b, mut r)?, back: get_u8(b, mut r)? != 0, again: get_u8(b, mut r)? != 0 }
         16 => .CancelFile(get_number(b, mut r, 8)?)
         18 => .ScrollTo(get_f32(b, mut r)?)
+        20 => {
+            let top = get_u32(b, mut r)?.to_i32()
+            let x = get_f32(b, mut r)?
+            let y = get_f32(b, mut r)?
+            .Rolled { top, x, y, dy: get_f32(b, mut r)? }
+        }
         15 => .Cookies(net.cookies_from_json(get_text(b, mut r)?) catch { _ => fail BadMessage {} })
         _ => fail BadMessage {}
     }
@@ -165,18 +177,6 @@ fn finish(mut o: std.bytes.Bytes) {
 fn begin(mut o: std.bytes.Bytes, kind: u8) { o.clear(); o.push_u32_le(0); o.push_byte(kind) }
 
 pub fn say_hello(mut o: std.bytes.Bytes) { begin(mut o, 0); o.push_u32_le(VERSION); finish(mut o) }
-/// A finished picture in `slot`, and how long it took to paint.
-/// `top`: how far the page is scrolled, and `length` how long it is, in CSS pixels.
-pub fn say_frame(mut o: std.bytes.Bytes, slot: u8, width: u32, height: u32, microseconds: u32, top: f32, length: f32) {
-    begin(mut o, 1)
-    o.push_byte(slot)
-    o.push_u32_le(width)
-    o.push_u32_le(height)
-    o.push_u32_le(microseconds)
-    o.push_u32_le(top.to_bits())
-    o.push_u32_le(length.to_bits())
-    finish(mut o)
-}
 pub fn say_status(mut o: std.bytes.Bytes, s: Status) {
     begin(mut o, 2)
     put_text(mut o, short(s.url))

@@ -1,7 +1,7 @@
 /// Keeps one page alive for a browser window: takes the window's input, runs the page, and paints
 /// it into memory both share.
 ///
-/// Usage: livepage MEMORY BYTES. MEMORY names a mapping with `SLOTS` pictures in BYTES bytes.
+/// Usage: livepage MEMORY BYTES. MEMORY names a mapping of BYTES bytes for strips of pixels.
 /// Commands come over standard input and events go to standard output (`wire.blood`).
 ///
 /// Input, resizing and the check for changes follow Blood Browser's own remote control
@@ -9,14 +9,15 @@
 namespace livepage
 
 /// The window shows one picture while the page paints the other.
-const SLOTS: u64 = 2
 const MILLISECOND: u64 = 1_000_000
 /// The shortest time between two pictures: 60 per second.
 const FRAME: u64 = 16 * MILLISECOND
-/// Drawing on a canvas leaves no trace in the document, so a quiet page is looked at now and then.
+/// When to look at a quiet page again: twice as long after each time.
 const FIRST_LOOK: u64 = 100 * MILLISECOND
 const LAST_LOOK: u64 = 2000 * MILLISECOND
 /// How long the engine may work before it hears from us again.
+/// How many times the window's height is recorded above and below it, for the wheel.
+const AHEAD: f32 = 2.0
 const TURN_MS: u64 = 30_000
 /// Changed cookies go to the window this often at most, and this many in one message.
 const COOKIES: u64 = 200 * MILLISECOND
@@ -50,15 +51,13 @@ const MAP_WRITE: u32 = 2
 linear struct Live {
     /// Finished messages for the window. One task writes them, so questions about requests can go in between.
     tx: std.sync.Sink<Vec<u8>>
-    /// Where the shared pictures start, and the room for each.
-    memory: u64
-    room: u64
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     /// The person scrolls, so paint as often as possible.
     rolling: bool = false
-    /// What the last picture was painted from, its hash, and when.
+    /// The row at the top of the window, as far as the page and the window agree.
+    window_top: i32 = 0
+    /// What the last picture was recorded from, and when.
     marks: u64 = 0
-    hash: u64 = 0
     drawn: u64 = 0
     look: u64 = FIRST_LOOK
     status: Status = Status {}
@@ -100,7 +99,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if memory == 0 || bytes == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
         // A page from the web gets no files. What it may reach on the local network is still open.
         let config = net.Config { allow_file: false, cache_bytes: CACHE_BYTES }
-        net.with_io(config, { move io => serve(move io, memory, bytes / SLOTS) })
+        net.with_io(config, { move io => serve(move io, memory, bytes) })
         0
     }
 }
@@ -109,38 +108,32 @@ fn send(l: Live) { let _ = l.tx.send(l.out.view_of().to_vec()) }
 
 fn number(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
 
-/// Writes messages until an empty one. Without a window to read them, they are dropped. Pictures that the
-/// engine painted while a script ran come this way too, see `glimpse.blood`.
-fn write_messages(all: std.sync.Channel<Vec<u8>>, memory: u64, room: u64) needs { std.sys.Stdio, Native } {
-    let frame = std.bytes.Bytes.new()
+/// Writes messages until an empty one. Without a window to read them, they are dropped.
+fn write_messages(all: std.sync.Channel<Vec<u8>>) needs { std.sys.Stdio } {
     loop {
         let bytes = all.recv() catch { _ => return }
         if bytes.is_empty() { return }
-        if bytes.len() > 25 && std.bytes.load_u32_le(bytes, 0) == web.PICTURE {
-            if bytes.len() - 25 > room || bytes[4] > 1 { continue }
-            let _ = Native.copy(memory + bytes[4].to_u64() * room, bytes[25..])
-            say_frame(mut frame, bytes[4], number(bytes, 5), number(bytes, 9), number(bytes, 13),
-                f32.from_bits(number(bytes, 17)), f32.from_bits(number(bytes, 21)))
-            std.sys.Stdio.write_out(frame.view_of().to_vec()) catch { _ => {} }
-            frame.clear()
-            continue
-        }
         std.sys.Stdio.write_out(bytes) catch { _ => {} }
     }
 }
 
-fn serve(move io: net.Handle, memory: u64, room: u64) needs { std.sys.Stdio, std.tasks.Tasks, Native } {
+fn serve(move io: net.Handle, memory: u64, bytes: u64) needs { std.sys.Stdio, std.tasks.Tasks, Native } {
     let messages = std.sync.Channel.new<Vec<u8>>(MESSAGES)
-    let l = Live { tx: messages.sink(), memory, room }
+    let l = Live { tx: messages.sink() }
     let events = io.rx.sink()
+    let orders = std.sync.Channel.new<web.Order>(MESSAGES)
+    let from_window = orders.sink()
+    let pictures = messages.sink()
+    let drawn = io.rx.sink()
     io.ask(messages.sink())
     scope {
-        let writing = fork { write_messages(messages, memory, room) }
-        let reading = fork { read_commands(events) }
+        let writing = fork { write_messages(messages) }
+        let reading = fork { read_commands(events, from_window) }
+        let drawing = fork { draw(orders, pictures, drawn, memory, bytes) }
         let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
         p.host.tools.live = true
         p.host.tools.glass.on = true
-        p.host.tools.glass.room = room
+        p.host.tools.draw_with(orders.sink())
         let _ = p.set_content("", "about:blank")
         say_hello(mut l.out)
         send(l)
@@ -150,7 +143,6 @@ fn serve(move io: net.Handle, memory: u64, room: u64) needs { std.sys.Stdio, std
                 // The window has a picture that this loop didn't paint.
                 p.host.tools.glass.at = .None
                 l.marks = 0
-                l.hash = 0
             }
             let commands = std.mem.take(mut p.host.tools.wire)
             for i in 0..commands.len() {
@@ -175,17 +167,23 @@ fn serve(move io: net.Handle, memory: u64, room: u64) needs { std.sys.Stdio, std
         }
         p.close()
         std.tasks.Task.join_ok(move reading)
+        let _ = from_window.send(.Quit)
+        std.tasks.Task.join_ok(move drawing)
         let _ = l.tx.send([])
         std.tasks.Task.join_ok(move writing)
     }
     let Live { tx, .. } = move l
     tx.release()
+    pictures.release()
     messages.release()
     events.release()
+    drawn.release()
+    from_window.release()
+    orders.release()
 }
 
 /// Hands commands to the page's own event queue, so one wait covers the network and the window.
-fn read_commands(events: std.sync.Sink<net.Event>) needs { std.sys.Stdio } {
+fn read_commands(events: std.sync.Sink<net.Event>, drawing: std.sync.Sink<web.Order>) needs { std.sys.Stdio } {
     let b = std.bytes.Bytes.new()
     loop {
         let whole = read_message(mut b)
@@ -196,6 +194,15 @@ fn read_commands(events: std.sync.Sink<net.Event>) needs { std.sys.Stdio } {
             let _ = events.send(.WsMessage { id: net.JUDGED, text: bytes[9] != 0, bytes: bytes[1..9].to_vec() })
             continue
         }
+        if !last && bytes[0] == TAKEN {
+            let list: Vec<u16> = []
+            let i: u64 = 1
+            while i + 1 < bytes.len() { list.push(bytes[i].to_u16() | (bytes[i + 1].to_u16() << 8)); i += 2 }
+            let _ = drawing.send(.Taken(move list))
+            continue
+        }
+        // The strips that come into view are drawn at once, whatever the page is doing.
+        if bytes.len() == 17 && bytes[0] == ROLLED { let _ = drawing.send(.Roll(std.bytes.load_u32_le(bytes, 1).to_i32())) }
         let _ = events.send(.WsMessage { id: net.WIRE, text: false, bytes: move bytes })
         if last { return }
     }
@@ -224,7 +231,6 @@ fn set_visible(mut l: Live, mut p: web.Page, seen: bool) {
     l.tidy_at = if l.hidden { std.perf.now_ns() + TIDY_SOON } else { 0 }
     // Paint afresh when it is seen again.
     p.host.tools.glass.waiting = false
-    l.hash = 0
     l.marks = 0
     l.drawn = 0
     if p.open_heap(p.top) is .Some(h) {
@@ -519,7 +525,25 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
             send(l)
             l.out.clear()
         }
-        .Shown(slot) => { p.host.tools.glass.showing = .Some(slot); p.host.tools.glass.waiting = false }
+        .Drawn => p.host.tools.glass.waiting = false
+        .Rolled { top, x, y, dy } => {
+            l.rolling = true
+            l.window_top = top
+            let to = top.to_f32() / p.host.o.scale
+            if p.host.view.wheel_heard {
+                let (_, node, at) = hit_at(mut p, x, y)
+                p.host.enter(p.top)
+                if p.open_heap(p.top) is .Some(h) {
+                    let _ = web.user_wheel(mut p.runtimes[h.ix], node, web.Pointer { at }, 0.0, dy)
+                    p.close_heap(h)
+                }
+            }
+            p.host.enter(p.top)
+            if p.open_heap(p.top) is .Some(h) {
+                let _ = web.touch_scroll(mut p.runtimes[h.ix], base.NO_NODE, 0.0, to - p.runtimes[h.ix].host.view.scroll.y)
+                p.close_heap(h)
+            }
+        }
         .ScrollTo(y) => {
             l.rolling = true
             p.host.tools.glass.rolls = true
@@ -716,14 +740,16 @@ fn page_marks(mut p: web.Page) -> u64 {
         b.push_u32_le(p.host.view.size.w.to_bits())
         b.push_u32_le(p.host.view.size.h.to_bits())
         b.push_u32_le(p.host.view.images.len().to_u32())
+        b.push_u64_le(p.host.view.tree.version)
         if !p.host.cssom.anims.is_empty() { b.push_u64_le(std.perf.now_ns()) }
     }
+    b.push_u64_le(p.host.canvases.changes)
     p.host.enter(p.top)
     std.bytes.load_u64_le(std.hash.blake3(b), 0)
 }
 
-/// Paints when something changed and the window is ready. Answers when to look again.
-fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
+/// Records the page when something changed and the last recording was drawn. Answers when to look again.
+fn show(mut l: Live, mut p: web.Page) -> u64 {
     let now = std.perf.now_ns()
     if l.hidden { return now + LAST_LOOK }
     // The last page stays in view until the next one arrives.
@@ -734,32 +760,18 @@ fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     let marks = page_marks(mut p)
     if p.host.tools.glass.waiting { return now + FRAME }
     let quiet = marks == l.marks
+    // Not everything that shows leaves a trace in the marks, so a quiet page is recorded now and then, too.
     if quiet && now < l.drawn + l.look { return l.drawn + l.look }
     p.host.enter(p.top)
     p.host.ensure_layout()
-    let (size, _) = p.host.shown_size()
-    let clip = base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }
-    web.paint_selection(mut p.host)
-    let raster.Bitmap { w, h, px } = p.host.paint(clip, base.WHITE)
-    let done = std.perf.now_ns()
-    // A scrolled page looks different anyway, and telling costs a third of a frame.
-    let rolled = l.rolling
-    let hash = if rolled { 0u64 } else { std.bytes.load_u64_le(std.hash.blake3(px), 0) }
-    // A page that is slow to paint is painted less often, so its scripts get most of the time.
-    l.drawn = if l.rolling { now } else { done + (done - now) / 2 }
+    let top = (p.host.view.scroll.y * p.host.o.scale).round().to_i32()
+    // What the wheel may bring next has to wait until the page is at rest.
+    let ahead = quiet || l.rolling
+    p.host.show_page(top != l.window_top, if ahead { AHEAD } else { 0.0 })
+    l.window_top = top
     l.rolling = false
+    l.drawn = now
     l.marks = marks
-    if (hash == l.hash && !rolled) || px.is_empty() || px.len() > l.room {
-        l.look = std.num.min(l.look * 2, LAST_LOOK)
-        return l.drawn + l.look
-    }
-    l.hash = hash
-    l.look = FIRST_LOOK
-    let slot = p.host.tools.glass.free_slot()
-    let _ = Native.copy(l.memory + slot.to_u64() * l.room, px.view_of())
-    p.host.tools.glass.waiting = true
-    let (top, length) = p.host.place()
-    say_frame(mut l.out, slot, w, h, ((done - now) / 1000).to_u32(), top, length)
-    send(l)
+    l.look = if quiet { std.num.min(l.look * 2, LAST_LOOK) } else { FIRST_LOOK }
     l.drawn + FRAME
 }

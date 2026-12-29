@@ -1,0 +1,444 @@
+/// The thread that draws. The page only notes what to draw (`engine/web/film.blood`). Here that becomes strips of
+/// pixels, several at a time, and only those that look different from what the window has. The window keeps the strips
+/// and moves them when the wheel turns, so it can go on while the page's scripts run.
+namespace livepage
+
+/// Bytes a row of a strip's pixels needs for each pixel.
+const PIXEL: u64 = 4
+/// How many cores draw at once, at most. The rest is for the page, the network and the window.
+const PAINTERS: u64 = 6
+/// Decoded pictures that nothing shows go when there are more bytes than this.
+const STOCK_BYTES: u64 = 100_663_296
+/// The place of a strip that the window has already.
+const KEEP: u32 = 0xFFFF_FFFF
+
+/// One strip: which part of the film, and which strip of that part.
+@derive(Copy, Eq)
+struct Spot { part: u32, row: i32 }
+
+fn Spot.key(s: Spot) -> u64 { (s.part.to_u64() << 32) | s.row.to_u32().to_u64() }
+
+@derive(Copy)
+struct Job { spot: Spot, mark: u64, place: u16 }
+
+struct Stage {
+    memory: u64
+    bytes: u64
+    act: Option<web.Act> = .None
+    /// Pictures as they came, and decoded to about the size they are needed in.
+    files: std.Map<u64, paint.Encoded> = std.Map.new()
+    stock: std.Map<u64, raster.Bitmap> = std.Map.new()
+    stock_bytes: u64 = 0
+    /// The marks of the strips the window has.
+    held: std.Map<u64, u64> = std.Map.new()
+    /// Places in the shared memory that nobody uses.
+    free: Vec<u16> = []
+    w: u32 = 0
+    h: u32 = 0
+    /// Grows whenever the window has to forget all strips.
+    epoch: u32 = 1
+    /// The first row in the window.
+    top: i32 = 0
+    /// Memory for strips, to use again.
+    spare: Vec<Vec<u8>> = []
+    /// Whether the page moved itself, which the window hasn't been told yet.
+    jump: bool = false
+    /// Something other than the strips is to be told: the place, or how much there is.
+    news: bool = false
+    /// What each strip of the recording shows.
+    marks: std.Map<u64, u64> = std.Map.new()
+    salt: u64 = 0
+    /// The page waits to hear that its last picture is done.
+    owed: bool = false
+    /// All that is recorded was painted.
+    done: bool = true
+    us: u32 = 0
+}
+
+fn draw(orders: std.sync.Channel<web.Order>, out: std.sync.Sink<Vec<u8>>, page: std.sync.Sink<net.Event>, memory: u64, bytes: u64)
+    needs { std.tasks.Tasks, Native } {
+    let s = Stage { memory, bytes }
+    let next: Vec<web.Order> = []
+    loop {
+        if next.is_empty() {
+            if s.done {
+                let o = orders.recv() catch { _ => return }
+                next.push(move o)
+            }
+            while orders.len() > 0 {
+                let o = orders.recv() catch { _ => return }
+                next.push(move o)
+            }
+        }
+        while (try next.remove(0)).ok() is .Some(o) {
+            if o is .Quit { return }
+            s.take(move o)
+        }
+        if s.act.is_none() { s.done = true; continue }
+        let seen = s.wanted(0)
+        let told = s.paint(seen, out)
+        if s.owed && told {
+            // The page may record again.
+            s.owed = false
+            let _ = page.send(.WsMessage { id: net.WIRE, text: false, bytes: [9, 0] })
+        }
+        if !told { s.done = true; continue }
+        s.done = true
+        // Then what the wheel may bring next, a few strips at a time, so that anything new comes first.
+        let ahead = s.wanted(s.h.to_i32() * 3 / 2)
+        let few = s.few(ahead)
+        if !few.is_empty() {
+            s.done = false
+            if !s.paint(few, out) { s.done = true }
+        }
+    }
+}
+
+fn Stage.take(mut s: Stage, move o: web.Order) {
+    match move o {
+        .Show(act) => {
+            if act.film.salt != s.salt {
+                // Another page, whose pictures have nothing to do with these.
+                s.salt = act.film.salt
+                s.files = std.Map.new()
+                s.stock = std.Map.new()
+                s.stock_bytes = 0
+            }
+            for i in 0..act.film.parts.len() {
+                while act.film.parts[i].cargo.try_pop() is .Some(c) { s.keep(move c) }
+            }
+            if act.w != s.w || act.h != s.h { s.resize(act.w, act.h) }
+            if act.jump || !act.free { s.top = act.top }
+            s.jump = s.jump || act.jump
+            s.us = act.us
+            s.owed = true
+            s.act = .Some(move act)
+            s.news = true
+            s.learn(false)
+        }
+        .Roll(top) => {
+            let free = if s.act is .Some(a) { a.free } else { false }
+            if free && !s.jump && top != s.top { s.top = top; s.learn(true) }
+        }
+        .Taken(list) => {
+            // The first two say which strips they belong to.
+            if list.len() < 2 || (list[0].to_u32() | (list[1].to_u32() << 16)) != s.epoch { return }
+            for i in 2..list.len() { if !s.free.contains(list[i]) { s.free.push(list[i]) } }
+        }
+        _ => {}
+    }
+}
+
+fn Stage.resize(mut s: Stage, w: u32, h: u32) {
+    s.w = w
+    s.h = h
+    s.epoch += 1
+    s.held = std.Map.new()
+    s.free.clear()
+    s.spare.clear()
+    let one = w.to_u64() * web.STRIP.to_u64() * PIXEL
+    if one == 0 { return }
+    let n = std.num.min(s.bytes / one, 96)
+    for i in 0..n { s.free.push((n - 1 - i).to_u16()) }
+}
+
+fn Stage.keep(mut s: Stage, move c: (u64, paint.Cargo)) {
+    let (key, what) = move c
+    match move what {
+        .Pixels(b) => {
+            s.stock_bytes += b.px.len()
+            s.stock.insert(key, move b)
+        }
+        .File(e) => s.files.insert(key, move e)
+    }
+}
+
+/// Work out what every strip shows, or only those with panes, after the wheel turned.
+fn Stage.learn(mut s: Stage, panes: bool) {
+    let found: Vec<(u64, u64)> = []
+    if s.act is .Some(a) {
+        for i in 0u32..a.film.parts.len().to_u32() {
+            let r: view paint.Reel = a.film.parts[i]
+            if panes && (i == 0 || r.panes.is_empty()) { continue }
+            let from = if r.fixed { 0 } else { a.from }
+            let to = if r.fixed { s.h.to_i32() } else { a.to }
+            let k = from.div_euclid(web.STRIP)
+            while k * web.STRIP < to {
+                let spot = Spot { part: i, row: k }
+                found.push((spot.key(), s.mark(a, spot)))
+                k += 1
+            }
+        }
+    }
+    if !panes { s.marks = std.Map.new() }
+    for f in found { s.marks.insert(f.0, f.1) }
+}
+
+/// The strips in the window and `more` rows above and below, the nearest first, that the window doesn't have as they are now.
+fn Stage.wanted(s: Stage, more: i32) -> Vec<Job> {
+    let list: Vec<Job> = []
+    let .Some(a) = s.act else { return list }
+    for i in 0u32..a.film.parts.len().to_u32() {
+        let r: view paint.Reel = a.film.parts[i]
+        let from = if r.fixed { 0 } else { std.num.max(s.top - more, a.from) }
+        let to = if r.fixed { s.h.to_i32() } else { std.num.min(s.top + s.h.to_i32() + more, a.to) }
+        let k = from.div_euclid(web.STRIP)
+        while k * web.STRIP < to {
+            let spot = Spot { part: i, row: k }
+            let mark = s.marks.lookup(spot.key()) ?? 0
+            if s.held.lookup(spot.key()) != .Some(mark) { list.push(Job { spot, mark, place: 0 }) }
+            k += 1
+        }
+    }
+    list
+}
+
+/// Stands for what the strip shows. A part with panes shows what lies under it, too.
+fn Stage.mark(s: Stage, a: web.Act, spot: Spot) -> u64 {
+    let r: view paint.Reel = a.film.parts[spot.part]
+    let y0 = spot.row * web.STRIP
+    let y1 = y0 + web.STRIP
+    let (j0, j1) = r.joined(y0, y1)
+    let m = r.mark(j0, j1)
+    if spot.part == 0 || !r.has_panes(y0, y1) { return m }
+    for i in 0u32..spot.part {
+        let under: view paint.Reel = a.film.parts[i]
+        let by = shift(s.top, r.fixed, under.fixed)
+        m = (m ^ under.mark(j0 + by, j1 + by)).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (m >> 31)
+        if by != 0 { m = m.wrapping_add(by.to_u32().to_u64()) }
+    }
+    m
+}
+
+/// Rows to add in one part to come to the same place in another: a fixed one counts from the window's top.
+fn shift(top: i32, from_fixed: bool, to_fixed: bool) -> i32 {
+    if from_fixed == to_fixed { 0 } else if from_fixed { top } else { 0 - top }
+}
+
+/// The nearest of `all`, as many as the painters do at once and there is room for beside a whole new window.
+fn Stage.few(s: Stage, all: Vec<Job>) -> Vec<Job> {
+    let spare = s.free.len()
+    let reserve = s.h.to_u64() / web.STRIP.to_u64() + 2
+    if spare <= reserve || all.is_empty() { return [] }
+    let n = std.num.min(std.num.min(PAINTERS, spare - reserve), all.len())
+    let list = all.clone()
+    let middle = s.top + s.h.to_i32() / 2
+    let far = { j: Job => let y = j.spot.row * web.STRIP + web.STRIP / 2; if y > middle { y - middle } else { middle - y } }
+    list.sort_by_key { j => far(j) }
+    list.truncate(n)
+    list
+}
+
+/// Draw these strips and tell the window. False when there is no room until the window has taken some.
+fn Stage.paint(mut s: Stage, jobs: Vec<Job>, out: std.sync.Sink<Vec<u8>>) -> bool needs { std.tasks.Tasks, Native } {
+    let empty = paint.Reel.new().mark(0, 1)
+    let real: Vec<Job> = []
+    for j in jobs { if j.mark != empty { real.push(j) } }
+    if real.len() > s.free.len() { return false }
+    for i in 0..real.len() { real[i].place = s.free.try_pop() ?? 0 }
+    if !real.is_empty() {
+        s.decode_for(real)
+        let n = std.num.min(std.num.min(std.tasks.Tasks.width(), PAINTERS), real.len())
+        while s.spare.len() < n { s.spare.push([]) }
+        let pads = std.mem.take(mut s.spare)
+        let one = s.w.to_u64() * web.STRIP.to_u64() * PIXEL
+        let act = std.mem.replace(mut s.act, .None)
+        if act is .Some(a) {
+            s.spare = share_out(a, s.stock, s.top, s.memory, one, real, move pads, 0, n)
+        }
+        s.act = move act
+    }
+    if jobs.is_empty() && !s.news { return true }
+    for j in jobs { s.held.insert(j.spot.key(), j.mark) }
+    let _ = out.send(s.frame(real, empty))
+    s.jump = false
+    s.news = false
+    s.trim()
+    true
+}
+
+/// Every `n`th strip is one painter's, who hands back the memory it drew in.
+fn share_out(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: u64, one: u64, jobs: Vec<Job>, move pads: Vec<Vec<u8>>, k: u64, n: u64)
+    -> Vec<Vec<u8>> needs { std.tasks.Tasks, Native } {
+    let mine = pads.try_pop() ?? []
+    if k + 1 >= n {
+        let used = paint_some(a, stock, top, memory, one, jobs, move mine, k, n)
+        pads.push(move used)
+        return pads
+    }
+    let back: Vec<Vec<u8>> = []
+    scope(max_concurrency=2) {
+        let other = fork { paint_some(a, stock, top, memory, one, jobs, move mine, k, n) }
+        back = share_out(a, stock, top, memory, one, jobs, move pads, k + 1, n)
+        back.push(std.tasks.Task.join_ok(move other))
+    }
+    back
+}
+
+fn paint_some(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: u64, one: u64, jobs: Vec<Job>, move pad: Vec<u8>, k: u64, n: u64)
+    -> Vec<u8> needs { Native } {
+    let i = k
+    let px = move pad
+    while i < jobs.len() {
+        let j = jobs[i]
+        let y0 = j.spot.row * web.STRIP
+        let (from, to) = a.film.parts[j.spot.part].joined(y0, y0 + web.STRIP)
+        let c = surface(a.w, (to - from).to_u32(), move px)
+        a.film.parts[j.spot.part].play(mut c, a.film.parts[j.spot.part].x, from, stock)
+        let b = c.finish()
+        if j.spot.part != 0 && a.film.parts[j.spot.part].has_panes(y0, y0 + web.STRIP) { see_through(a, stock, top, j.spot.part, from, to, mut b) }
+        let skip = (y0 - from).to_u64() * a.w.to_u64() * PIXEL
+        let _ = Native.copy(memory + j.place.to_u64() * one, b.px[skip..skip + one])
+        px = move b.px
+        i += n
+    }
+    px
+}
+
+fn surface(w: u32, h: u32, move px: Vec<u8>) -> raster.Canvas {
+    let need = w.to_u64() * h.to_u64() * PIXEL
+    if px.len() != need { px = Vec.filled(need, 0) } else { px.fill(0) }
+    let c = raster.Canvas.over(raster.Bitmap { w, h, px: move px })
+    c.bound_work()
+    c
+}
+
+/// Glass in a part that is drawn apart: what lies under it belongs to its look, as the page is scrolled now.
+fn see_through(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, part: u32, from: i32, to: i32, mut b: raster.Bitmap) {
+    let me: view paint.Reel = a.film.parts[part]
+    let c = surface(a.w, (to - from).to_u32(), [])
+    for i in 0u32..part + 1 {
+        let r: view paint.Reel = a.film.parts[i]
+        r.play(mut c, r.x, from + shift(top, me.fixed, r.fixed), stock)
+    }
+    let whole = c.finish()
+    for p in me.panes {
+        let x0 = std.num.clamp(p.0 - me.x, 0, a.w.to_i32()).to_u64()
+        let x1 = std.num.clamp(p.2 - me.x, 0, a.w.to_i32()).to_u64()
+        let y0 = std.num.clamp(p.1 - from, 0, to - from).to_u64()
+        let y1 = std.num.clamp(p.3 - from, 0, to - from).to_u64()
+        if x0 >= x1 { continue }
+        for y in y0..y1 {
+            let at = (y * a.w.to_u64() + x0) * PIXEL
+            let n = (x1 - x0) * PIXEL
+            let _ = std.slice.copy_from(mut b.px[at..at + n], whole.px[at..at + n])
+        }
+    }
+}
+
+/// Decode the pictures in these strips that aren't yet, or were for a smaller use.
+fn Stage.decode_for(mut s: Stage, jobs: Vec<Job>) needs { std.tasks.Tasks } {
+    let todo: Vec<paint.Use> = []
+    if s.act is .Some(a) {
+        let keys: std.Set<u64> = std.Set.new()
+        for j in jobs {
+            let r: view paint.Reel = a.film.parts[j.spot.part]
+            let (from, to) = r.joined(j.spot.row * web.STRIP, (j.spot.row + 1) * web.STRIP)
+            r.pictures(from, to, mut keys)
+            if j.spot.part != 0 && r.has_panes(from, to) {
+                for i in 0u32..j.spot.part {
+                    let by = shift(s.top, r.fixed, a.film.parts[i].fixed)
+                    a.film.parts[i].pictures(from + by, to + by, mut keys)
+                }
+            }
+        }
+        for part in a.film.parts {
+            for u in part.uses {
+                if !keys.contains(u.key) { continue }
+                let .Some(e) = s.files.get_view(u.key) else { continue }
+                if s.stock.get_view(u.key) is .Some(had) {
+                    let full = had.w >= e.w || had.h >= e.h || had.w == 0
+                    if full || (had.w.to_f32() >= u.w * 0.99 && had.h.to_f32() >= u.h * 0.99) { continue }
+                }
+                todo.push(u)
+            }
+        }
+    }
+    if todo.is_empty() { return }
+    let made = decode_all(s.files, todo, 0, std.num.min(std.num.min(std.tasks.Tasks.width(), PAINTERS), todo.len()))
+    while made.try_pop() is .Some(m) {
+        let (key, b) = move m
+        if s.stock.get_view(key) is .Some(old) { s.stock_bytes -= std.num.min(s.stock_bytes, old.px.len()) }
+        s.stock_bytes += b.px.len()
+        s.stock.insert(key, move b)
+    }
+}
+
+fn decode_all(files: std.Map<u64, paint.Encoded>, todo: Vec<paint.Use>, k: u64, n: u64) -> Vec<(u64, raster.Bitmap)> needs { std.tasks.Tasks } {
+    if k + 1 >= n { return decode_some(files, todo, k, n) }
+    let back: Vec<(u64, raster.Bitmap)> = []
+    scope(max_concurrency=2) {
+        let other = fork { decode_some(files, todo, k, n) }
+        back = decode_all(files, todo, k + 1, n)
+        back.append_move(std.tasks.Task.join_ok(move other))
+    }
+    back
+}
+
+fn decode_some(files: std.Map<u64, paint.Encoded>, todo: Vec<paint.Use>, k: u64, n: u64) -> Vec<(u64, raster.Bitmap)> {
+    let out: Vec<(u64, raster.Bitmap)> = []
+    let i = k
+    while i < todo.len() {
+        if files.get_view(todo[i].key) is .Some(e) {
+            out.push((todo[i].key, e.decode(todo[i].w, todo[i].h) ?? raster.Bitmap { w: 0, h: 0, px: [] }))
+        }
+        i += n
+    }
+    out
+}
+
+/// Pictures that the recorded part of the page doesn't show go first when there are too many. Files can be decoded again.
+fn Stage.trim(mut s: Stage) {
+    if s.stock_bytes <= STOCK_BYTES { return }
+    let used: std.Set<u64> = std.Set.new()
+    if s.act is .Some(a) { for part in a.film.parts { for u in part.uses { used.insert(u.key) } } }
+    let gone: Vec<u64> = []
+    for k in s.stock.keys_view() { if !used.contains(k) && s.files.contains(k) { gone.push(k) } }
+    for k in gone {
+        if s.stock.remove(k) is .Some(b) { s.stock_bytes -= std.num.min(s.stock_bytes, b.px.len()) }
+    }
+}
+
+/// Which strips the window is to show, and where the new ones are.
+fn Stage.frame(mut s: Stage, fresh: Vec<Job>, empty: u64) -> Vec<u8> {
+    let o = std.bytes.Bytes.new()
+    let .Some(a) = s.act else { return [] }
+    begin(mut o, 1)
+    o.push_u32_le(s.epoch)
+    o.push_u32_le(s.w)
+    o.push_u32_le(s.h)
+    o.push_u32_le(s.us)
+    o.push_u32_le(s.top.to_u32())
+    o.push_u32_le(a.at.to_bits())
+    o.push_u32_le(a.length.to_bits())
+    o.push_byte((if s.jump { 1u8 } else { 0u8 }) | (if a.free { 2u8 } else { 0u8 }))
+    o.push_u32_le(a.areas.len().to_u32())
+    for r in a.areas {
+        for n in [r.x, r.y, r.w, r.h] { o.push_u32_le(n.to_bits()) }
+        put_flag(mut o, r.fixed)
+    }
+    o.push_u32_le(a.film.parts.len().to_u32())
+    let stale: Vec<u64> = []
+    for k in s.held.keys_view() { if (k >> 32) >= a.film.parts.len() { stale.push(k) } }
+    for i in 0u32..a.film.parts.len().to_u32() {
+        let fixed = a.film.parts[i].fixed
+        put_flag(mut o, fixed)
+        let rows: Vec<(i32, u32)> = []
+        for k in s.held.keys_view() {
+            if (k >> 32).to_u32() != i { continue }
+            let spot = Spot { part: i, row: k.to_u32().to_i32() }
+            let mark = s.held.lookup(k) ?? 0
+            // A strip that looks different now, or that the page didn't record again, is of no use.
+            if s.marks.lookup(k) != .Some(mark) { stale.push(k); continue }
+            if mark == empty { continue }
+            let place = KEEP
+            for j in fresh { if j.spot == spot { place = j.place.to_u32() } }
+            rows.push((spot.row, place))
+        }
+        o.push_u32_le(rows.len().to_u32())
+        for r in rows { o.push_u32_le(r.0.to_u32()); o.push_u32_le(r.1) }
+    }
+    for k in stale { let _ = s.held.remove(k) }
+    finish(mut o)
+    o.view_of().to_vec()
+}
