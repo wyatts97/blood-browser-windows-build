@@ -191,6 +191,11 @@ const SPARE: u8 = 4
 /// What the program holds without using goes back to Windows.
 const UNUSED: u8 = 8
 
+/// Drops the room a list kept for growing.
+fn trim<T: std.Clone>(mut list: Vec<T>) {
+    if list.cap() > list.len() + list.len() / 8 { let exact = list.clone(); list = move exact }
+}
+
 fn tidy(mut p: web.Page, ways: u8) needs { Native } {
     if ways & GARBAGE != 0 {
         for doc in 0..p.host.documents() { p.collect_garbage(doc) }
@@ -198,9 +203,9 @@ fn tidy(mut p: web.Page, ways: u8) needs { Native } {
     if ways & PAINTED != 0 { p.host.paint_cache = paint.Cache.new() }
     if ways & SPARE != 0 {
         for i in 0..p.runtimes.len() {
-            p.runtimes[i].heap.shrink_to_fit()
-            p.runtimes[i].latin.shrink_to_fit()
-            p.runtimes[i].wide.shrink_to_fit()
+            trim(mut p.runtimes[i].heap)
+            trim(mut p.runtimes[i].latin)
+            trim(mut p.runtimes[i].wide)
         }
     }
     if ways & UNUSED != 0 { let _ = Native.compact(Native.process_heap(), 0) }
