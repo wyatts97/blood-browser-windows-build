@@ -742,12 +742,14 @@ fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     web.paint_selection(mut p.host)
     let raster.Bitmap { w, h, px } = p.host.paint(clip, base.WHITE)
     let done = std.perf.now_ns()
-    let hash = std.bytes.load_u64_le(std.hash.blake3(px), 0)
+    // A scrolled page looks different anyway, and telling costs a third of a frame.
+    let rolled = l.rolling
+    let hash = if rolled { 0u64 } else { std.bytes.load_u64_le(std.hash.blake3(px), 0) }
     // A page that is slow to paint is painted less often, so its scripts get most of the time.
     l.drawn = if l.rolling { now } else { done + (done - now) / 2 }
     l.rolling = false
     l.marks = marks
-    if hash == l.hash || px.is_empty() || px.len() > l.room {
+    if (hash == l.hash && !rolled) || px.is_empty() || px.len() > l.room {
         l.look = std.num.min(l.look * 2, LAST_LOOK)
         return l.drawn + l.look
     }
