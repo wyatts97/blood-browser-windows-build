@@ -1,0 +1,156 @@
+--- a/pkg/engine/web/host.blood
++++ b/pkg/engine/web/host.blood
+@@ -339,6 +339,10 @@ pub struct View {
+     priv swarms: Map<Kin, Swarm> = Map.new()
+     pub selected_range: Option<AbstractRange> = .None
+     pub style_images_at: u64 = 0
++    /// The document, styles and fonts that letters in pictures were last looked for with.
++    priv svg_fonts_doc: u64 = 0
++    priv svg_fonts_pass: u64 = 0
++    priv svg_fonts_db: u64 = 0
+     /// Nodes with `content-visibility: auto` that are near what shows. Whether all are, for a picture of the whole page.
+     pub sections: Set<u32> = Set.new()
+     pub sections_all: bool = false
+--- a/pkg/engine/web/page_render.blood
++++ b/pkg/engine/web/page_render.blood
+@@ -355,7 +355,12 @@ pub fn Host.start_late_loads(mut h: Host) -> bool {
+         h.layout_for("resources")
+         h.size_frames()
+         if lazy_images(mut h) { any = true }
+-        paint.want_svg_fonts(h.doc, h.view.styles, mut h.db)
++        if h.view.svg_fonts_doc != h.doc.version || h.view.svg_fonts_pass != h.view.style_pass || h.view.svg_fonts_db != h.db.version {
++            paint.want_svg_fonts(h.doc, h.view.styles, mut h.db)
++            h.view.svg_fonts_doc = h.doc.version
++            h.view.svg_fonts_pass = h.view.style_pass
++            h.view.svg_fonts_db = h.db.version
++        }
+         let _ = h.load_missing_fonts()
+         if h.load_wanted_fonts() { any = true }
+     }
+--- a/pkg/fonts/db.blood
++++ b/pkg/fonts/db.blood
+@@ -63,10 +63,26 @@ pub struct FontDb {
+     priv buf: Buf
+     /// Goes up when the fonts change, so callers can drop what they cached.
+     pub version: u64
++    /// Labels that painting asked for already, by hash, two halves each, as of `asked_at`.
++    priv asked: Vec<u32> = []
++    priv asked_at: u64 = 0
+     /// What each of the last steps of `version` changed.
+     priv log: Vec<Step> = []
+ }
+ 
++const ASKED: u64 = 1024
++/// Whether this is the first question for `key` since the fonts changed. It may say so again later, never too rarely.
++pub fn FontDb.first_ask(mut db: FontDb, key: u64) -> bool {
++    if db.asked.len() == 0 || db.asked_at != db.version { db.asked = Vec.filled(ASKED * 2, 0); db.asked_at = db.version }
++    let i = key % ASKED * 2
++    let low = (key & 0xffffffff).to_u32()
++    let high = (key >> 32).to_u32() | 1
++    if db.asked[i] == low && db.asked[i + 1] == high { return false }
++    db.asked[i] = low
++    db.asked[i + 1] = high
++    true
++}
++
+ /// A step of `FontDb.version`: an `@font-face` family in one document, the bytes of one file, or anything (neither).
+ priv struct Step { version: u64, scope: u32 = 0, family: str = "", file: Option<u32> = .None }
+ 
+--- a/pkg/paint/want.blood
++++ b/pkg/paint/want.blood
+@@ -17,13 +17,26 @@ pub fn want_svg_fonts(d: dom.Document, st: css.Styles, mut db: fonts.FontDb) {
+             let parent = d.nodes[at.ix].parent
+             if text && parent.is_some() && parent.ix < st.of_node.len() && st.of_node[parent.ix] < st.pool.len() {
+                 let ts: view css.TextStyle = st.texts[st.pool[st.of_node[parent.ix]].text]
+-                want_label(mut db, ts, d.text_content(at))
++                let text = d.text_content(at)
++                if db.first_ask(label_key(ts, text)) { want_label(mut db, ts, text) }
+             }
+             at = d.next_in(at, svg)
+         }
+     }
+ }
+ 
++priv fn label_key(ts: css.TextStyle, text: str) -> u64 {
++    let k = stir(stir(ts.weight.to_u64(), ts.size.to_bits().to_u64()), ts.stretch.to_bits().to_u64())
++    k = stir(k, match ts.slant { .Normal => 1u64, _ => 2u64 })
++    for f in ts.families { k = stir(k, text_key(f)) }
++    stir(stir(k, text_key(ts.lang)), text_key(text))
++}
++priv fn text_key(s: str) -> u64 {
++    let k = s.len()
++    for c in s.chars() { k = stir(k, (0u32 + c).to_u64()) }
++    k
++}
++
+ priv fn want_label(mut db: fonts.FontDb, ts: css.TextStyle, text: str) {
+     let q = fonts.Query { families: ts.families.clone(), weight: ts.weight, slant: ts.slant, stretch: ts.stretch }
+     let last = fonts.NO_FACE
+--- /dev/null
++++ b/pkg/raster/dense_tests.blood
+@@ -0,0 +1,36 @@
++namespace raster
++
++priv fn wave(points: u32, dense: f32) -> Path {
++    let p = Path.new()
++    for i in 0..points {
++        let x = 10.0 + i.to_f32() * 580.0 / points.to_f32()
++        let y = 150.0 + 120.0 * std.f32.sin(i.to_f32() * dense)
++        if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) }
++    }
++    p
++}
++
++priv fn drawn(p: Path, exact: bool) -> Bitmap {
++    let c = Canvas.new(600, 300)
++    c.scan.exact = exact
++    c.stroke(p, Stroke { width: 1.5 }, .Solid(base.BLACK), .SrcOver)
++    c.finish()
++}
++
++priv fn like_exact(p: Path) {
++    let a = drawn(p, true)
++    let b = drawn(p, false)
++    let sum: u64 = 0
++    let ink: u64 = 0
++    for i in 0..a.w.to_u64() * a.h.to_u64() {
++        let x = a.px[i * 4 + 3].to_i32() - b.px[i * 4 + 3].to_i32()
++        let off = if x < 0 { (0 - x).to_u64() } else { x.to_u64() }
++        sum += off
++        ink += a.px[i * 4 + 3].to_u64()
++    }
++    assert ink > 1000 && sum * 50 <= ink
++}
++
++test "a chart's line of thousands of points covers what its parts do" { like_exact(wave(6000, 0.9)) }
++test "so does one that goes up and down in every few pixels" { like_exact(wave(300, 1.7)) }
++test "and a smooth one" { like_exact(wave(4000, 0.01)) }
+--- a/pkg/raster/fill.blood
++++ b/pkg/raster/fill.blood
+@@ -24,6 +24,8 @@ priv const FROM_COV: u32 = 256
+ 
+ /// Edges and scratch for one shape. The window is the part of the device it may touch.
+ struct Scan {
++    /// For tests: never `add_up`.
++    exact: bool = false
+     x: i32
+     y: i32
+     w: u32
+@@ -348,7 +350,17 @@ priv fn edge_x(e: Seg, y: f32) -> f32 {
+     e.x0 + (e.x1 - e.x0) * ((y - e.y0) / (e.y1 - e.y0))
+ }
+ 
++/// More edges than this in one band, as in the line of a chart with thousands of points.
++priv const DENSE: u64 = 96
++
++/// Adds up what the edges cover, without looking where they cross. Where parts of a shape lie on each other their
++/// smooth borders add up, too: with so many edges nobody sees it, and the cost grows with the edges alone.
++priv fn add_up(mut s: Scan, top: u32, end: u32) {
++    for e in s.events { accumulate(mut s.acc, mut s.marks, s.stride, s.words, e, top, end) }
++}
++
+ priv fn sweep_band(mut s: Scan, top: u32, end: u32, rule: FillRule) {
++    if s.events.len() > DENSE && !s.exact { add_up(mut s, top, end); return }
+     let events = s.events.view_of()
+     let bottom = end.to_f32()
+     let y = top.to_f32()

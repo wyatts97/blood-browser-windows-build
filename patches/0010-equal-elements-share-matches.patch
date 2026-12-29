@@ -1,0 +1,280 @@
+--- a/pkg/css/engine.blood
++++ b/pkg/css/engine.blood
+@@ -98,6 +98,8 @@ pub struct Engine {
+     priv last_mark: u64 = 0
+     pub keep_old: bool = false
+     priv epoch: u64 = 0
++    /// For tests: ask the rules for every element, also for those that look the same.
++    priv no_twins: bool = false
+     /// For tests: give unused slots away at every restyle.
+     pub always_sweep: bool = false
+     /// Make the styles of pseudo-elements that can't show, too (lazy_pseudo.blood).
+@@ -490,6 +492,7 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
+         }
+         let anchor = origin
+         let distance = std.u32.MAX
++        if !rule.scopes.is_empty() || !rule.conditions.is_empty() || candidate.projected { budget.wide = true }
+         if !rule.scopes.is_empty() {
+             let anchored = sel.anchored
+             for i in 0..rule.scopes.len() {
+--- a/pkg/css/lazy_pseudo.blood
++++ b/pkg/css/lazy_pseudo.blood
+@@ -51,7 +51,8 @@ pub fn Engine.ask_pseudo(mut e: Engine, mut doc: dom.Document, mut st: Styles, n
+     let made = std.mem.take(mut st.made)
+     e.every_pseudo = true
+     let plan = Plan {}
+-    let _ = style_tree(e, mut doc, mut st, mut plan, n, 0, false, true)
++    let twins = Twins {}
++    let _ = style_tree(e, mut doc, mut st, mut plan, mut twins, n, 0, false, true)
+     e.every_pseudo = false
+     st.made = move made
+     let id = st.pseudos.lookup((n.ix, p)) ?? NO_STYLE
+--- a/pkg/css/match.blood
++++ b/pkg/css/match.blood
+@@ -95,6 +95,9 @@ priv fn nth_index(t: TestSel, count: i64) -> bool {
+ /// What goes along with a match: how many compounds may still be tried, and what `:has()` found out.
+ priv struct Work {
+     left:u32 = 0
++    /// It looked at more than what `alike` compares, of the element and of those around it: at values of attributes,
++    /// siblings or children.
++    wide:bool = false
+     /// The tree that `has` is about, or none to keep nothing. It holds while the document stands still.
+     tree:base.NodeId = base.NO_NODE
+     has:Map<u64,Answers> = Map.new()
+@@ -184,6 +187,9 @@ priv fn test_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId,
+     let name = d.atoms.text(el.name)
+     let input = name == "input" || name == "textarea" || name == "select"
+     let control = input || name == "button" || name == "fieldset" || name == "option" || name == "optgroup"
++    if !(k is kw.IS | kw.WHERE | kw.NOT | kw.MATCHES | kw.WEBKIT_ANY | kw.SCOPE | kw.ROOT | kw.DEFINED | kw.LINK | kw.ANY_LINK |
++        kw.HOVER | kw.ACTIVE | kw.FOCUS | kw.FOCUS_VISIBLE | kw.POPOVER_OPEN | kw.MODAL | kw.FULLSCREEN | kw.WEBKIT_FULL_SCREEN |
++        kw.OPEN | kw.REQUIRED | kw.OPTIONAL | kw.READ_ONLY | kw.READ_WRITE) { budget.wide = true }
+     match k {
+         kw.IS | kw.WHERE | kw.NOT | kw.MATCHES | kw.WEBKIT_ANY => any_sel(d, n, t.sub, scope, depth, mut budget) != (k == kw.NOT)
+         kw.HAS => relative_ok(d, if scope.is_some() && scope == el.shadow { scope } else { n }, t.sub, depth, mut budget)
+@@ -307,6 +313,7 @@ priv fn right_at(d: dom.Document, n: base.NodeId, s: Selector, ix: u64, scope: b
+     for a in c.attrs {
+         let .Some(v) = attribute(d, n, a.name) else { return false }
+         if a.op == 0 { continue }
++        if a.name != "type" { budget.wide = true }
+         if a.fold && (a.explicit || el.ns is .Html) {
+             if !attr_op_fold(v, a.op, a.val) { return false }
+         } else if !attr_op(v, a.op, a.val) { return false }
+@@ -314,10 +321,12 @@ priv fn right_at(d: dom.Document, n: base.NodeId, s: Selector, ix: u64, scope: b
+     for t in c.tests {
+         // Only the subject of the style walk has a known sibling index.
+         if ordinal != 0 && t.k == kw.NTH_CHILD && t.sub.items.is_empty() {
++            budget.wide = true
+             if !nth_index(t, ordinal.to_i64()) { return false }
+         } else if !test_ok(d, n, t, scope, depth + 1, mut budget) { return false }
+     }
+     if ix == 0 { return true }
++    if c.comb is '+' | '~' { budget.wide = true }
+     let j = n
+     while budget.left > 0 {
+         j = if c.comb is '+' | '~' { d.at(j).prev } else { d.at(j).parent }
+--- a/pkg/css/restyle_fuzz_tests.blood
++++ b/pkg/css/restyle_fuzz_tests.blood
+@@ -301,7 +301,9 @@ priv fn restyle_case(seed: u64) -> str {
+                 e.restyle_nodes(mut d, mut st, [n])
+             }
+         }
++        e.no_twins = true
+         let fresh = e.style_all(mut d)
++        e.no_twins = false
+         let why = first_difference(d, st, fresh)
+         if why != "" {
+             let now = ""
+@@ -678,3 +680,39 @@ test "a query finds what matching every element finds" (seed: u64) {
+     }
+     assert kept.len() == n && (n != 0 || one.is_empty())
+ }
++
++test "elements that look the same get what the rules give each of them" (seed: u64) {
++    let r = Dice { x: seed }
++    let d = dom.Document.new()
++    let html = d.create_element("html")
++    d.append(d.root, html)
++    let made: Vec<base.NodeId> = [html]
++    // Large lists of few kinds, as in an app: most have several twins.
++    let kinds: Vec<(str, str, str, str)> = []
++    for _k in 0..3 + r.roll(3) {
++        kinds.push((r.pick(["i", "b", "input", "i"]), r.pick(["", "a", "b", "a b", "c"]), r.pick(["", "", "x", "y", "type", "href", "id"]), r.pick(["1", "q", "p"])))
++    }
++    for _k in 0..60 + r.roll(80) {
++        let kind = r.roll(kinds.len())
++        let n = d.create_element(kinds[kind].0)
++        if kinds[kind].1 != "" { d.set_attr(n, base.atom.CLASS, kinds[kind].1) }
++        if kinds[kind].2 != "" { d.set_attr(n, d.atoms.intern(kinds[kind].2), if r.roll(2) == 0 { "1" } else { kinds[kind].3 }) }
++        if r.roll(12) == 0 { d.set_attr(n, d.atoms.intern(r.pick(["x", "data-z", "disabled", "lang"])), "2") }
++        // Shallow, so that there are cousins, too.
++        let up = made[r.roll(std.num.min(made.len(), 12))]
++        d.append(up, n)
++        made.push(n)
++    }
++    let source = ""
++    // Few rules: with many, one of them asks everybody about its place, and nobody shares.
++    for _k in 0..1 + r.roll(4) { source.push("${rand_selector(mut r, 0)} { ${r.pick(["width", "height", "order", "font-size"])}:${10 + r.roll(80)}${r.pick(["px", "px", ""])} }\n") }
++    if r.roll(3) == 0 { source.push(close_sheet(mut r)) }
++    if r.roll(2) == 0 { source.push("${r.pick(["i", "b", ".a", ""])}[${r.pick(["x", "y", "type"])}=\"1\"]${r.pick(["", " i", " > .a", " b"])} { width:7px }\n") }
++    let e = Engine.new(Media {})
++    e.set_sheets([parse_sheet(source, "")])
++    let st = e.style_all(mut d)
++    e.no_twins = true
++    let each = e.style_all(mut d)
++    let why = first_difference(d, st, each)
++    if why != "" { assert "$why\n$source" == "" }
++}
+--- /dev/null
++++ b/pkg/css/twins.blood
+@@ -0,0 +1,54 @@
++namespace css
++
++/// Elements of one pass that look the same to the rules: the same name, id, classes, names of attributes and state below ancestors
++/// that look the same. A match that asked for nothing else (`Work.wide`) comes out the same for all of them.
++priv struct Twin {
++    node: base.NodeId
++    above: u32
++    subject: u64
++    hits: Vec<Hit> = []
++    /// 0 seen once, 1 `hits` are good for all of them, 2 they differ.
++    state: u8 = 0
++}
++priv struct Twins { by: Map<u64, u32> = Map.new(), list: Vec<Twin> = [] }
++/// An element that stands for itself alone, by its number.
++priv const ITSELF: u32 = 1 << 31
++priv const MAX_TWINS: u64 = 16384
++
++@overflow(wrap)
++priv fn stir(h: u64, v: u64) -> u64 {
++    let x = (h ^ v) * 0x9e3779b97f4a7c15
++    x ^ (x >> 29)
++}
++
++priv fn alike(doc: dom.Document, a: base.NodeId, b: base.NodeId) -> bool {
++    let x = doc.at(a)
++    let y = doc.at(b)
++    if x.name != y.name || x.id != y.id || x.flags != y.flags || x.classes.len() != y.classes.len() || !(x.ns == y.ns) { return false }
++    for i in 0..x.classes.len() { if x.classes[i] != y.classes[i] { return false } }
++    // The same attributes, whatever their values are.
++    if x.attrs.len() != y.attrs.len() { return false }
++    for i in 0..x.attrs.len() { if x.attrs[i].name != y.attrs[i].name { return false } }
++    match doc.attr(a, base.atom.TYPE) {
++        .Some(v) => doc.attr(b, base.atom.TYPE) is .Some(w) && v == w
++        .None => !doc.has_attr(b, base.atom.TYPE)
++    }
++}
++
++/// The number of those that look like `n`, whose parent has the number `above`.
++priv fn twin_of(mut t: Twins, doc: dom.Document, n: base.NodeId, above: u32, subject: u64) -> u32 {
++    let el = doc.at(n)
++    if !(el.kind is .Element) || el.shadow.is_some() || el.parent == doc.root || t.list.len() >= MAX_TWINS { return ITSELF | n.ix }
++    let h = stir(stir(stir(above.to_u64(), el.name.ix.to_u64()), el.id.ix.to_u64()), subject)
++    for c in el.classes { h = stir(h, c.ix.to_u64()) }
++    for x in el.attrs { h = stir(h, x.name.ix.to_u64()) }
++    h = stir(h, el.flags.to_u64())
++    if t.by.lookup(h) is .Some(ix) {
++        if t.list[ix].above == above && t.list[ix].subject == subject && alike(doc, t.list[ix].node, n) { return ix }
++        return ITSELF | n.ix
++    }
++    let ix = t.list.len().to_u32()
++    t.by.insert(h, ix)
++    t.list.push(Twin { node: n, above, subject })
++    ix
++}
+--- a/pkg/css/walk.blood
++++ b/pkg/css/walk.blood
+@@ -413,7 +413,7 @@ priv fn list_container(mut st:Styles, n:base.NodeId) { if !st.containers.contain
+ 
+ /// Style `top` and what is below it, as far as `plan` says that something can be different there. `all`:
+ /// everything can. `alone`: end at `top` and tell what those below it have to know.
+-priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: Plan, top: base.NodeId, depth: u32, all: bool, alone: bool = false) -> u8 {
++priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: Plan, mut twins: Twins, top: base.NodeId, depth: u32, all: bool, alone: bool = false) -> u8 {
+     if depth > 32 { return NOTHING }
+     let tree = if depth == 0 { doc.root } else { top }
+     let n = top
+@@ -469,6 +469,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+         let _ = mark_element(mut initial,doc,doc.at(host))
+     }
+     masks.push(initial)
++    // By level like `masks`: the twins of the element above it.
++    let kin: Vec<u32> = [ITSELF | (if doc.at(top).parent.is_some() { doc.at(top).parent.ix } else { top.ix })]
+     // Ancestors inside the walk, and by level how many elements of the list came by. A filter is made
+     // for a level when something there has to be matched.
+     let path: Vec<base.NodeId> = []
+@@ -526,6 +528,15 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+                 subject = mark_element(mut child,doc,doc.at(n))
+                 masks.push(child)
+             } else { subject = own_bits(doc,doc.at(n)) }
++            while kin.len() <= level {
++                let up = kin.len() - 1
++                kin.push(twin_of(mut twins,doc,path[up],kin[up],own_bits(doc,doc.at(path[up]))))
++            }
++            let me = if alone || e.no_twins { ITSELF } else { twin_of(mut twins,doc,n,kin[level],subject) }
++            if !alone && doc.at(n).first.is_some() && kin.len() == level + 1 { kin.push(me) }
++            let twin = me & ITSELF == 0 && twins.list[me].state == 1
++            if twin { for h in twins.list[me].hits { hits.push(h) } } else {
++            work.wide = false
+             collect(e, doc, n, universal, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
+             if e.index.tags.get_view(doc.atoms.text(el.name)) is .Some(rs) {
+                 if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {
+@@ -547,6 +558,12 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+             for cl in el.classes {
+                 if selector_bucket(e.index.classes, doc.atoms.text(cl), e.quirks) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
+             }
++            if me & ITSELF == 0 {
++                // Kept for the third of them: most elements have no twin.
++                if work.wide { twins.list[me].state = 2 }
++                else if twins.list[me].node != n && twins.list[me].state == 0 { twins.list[me].hits = hits.clone(); twins.list[me].state = 1 }
++            }
++            }
+             }
+             // Equal img attributes can have different source hints.
+             let share = !(el.name == base.atom.IMG && doc.is_element(el.parent,base.atom.PICTURE))
+@@ -758,7 +775,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+         }
+         if doc.at(n).shadow.is_some() {
+             let shadow = doc.at(n).shadow
+-            let _ = style_tree(e, mut doc, mut st, mut plan, shadow, depth + 1, all || within.is_some())
++            let _ = style_tree(e, mut doc, mut st, mut plan, mut twins, shadow, depth + 1, all || within.is_some())
+         }
+         if doc.at(n).first.is_some() {
+             path.push(n)
+@@ -774,6 +791,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+             }
+             // The filter for the children of whatever comes next has to be another one.
+             masks.truncate(path.len() + 1)
++            kin.truncate(path.len() + 1)
+             if n == top { break }
+             n = doc.at(n).next
+         }
+@@ -822,7 +840,8 @@ pub fn Engine.style_all(mut e: Engine, mut doc: dom.Document) -> Styles {
+     st.resolved.push(Resolved { parent: NO_STYLE, props: Fields {}, vars: Map.new() })
+     let root = doc.root
+     let plan = Plan { all:true }
+-    let _ = style_tree(e, mut doc, mut st, mut plan, root, 0, true)
++    let twins = Twins {}
++    let _ = style_tree(e, mut doc, mut st, mut plan, mut twins, root, 0, true)
+     sheets_applied(mut e)
+     let made = st.pool.len()
+     set_enough(mut st,made)
+@@ -880,7 +899,8 @@ priv fn forget(mut styles:Styles, doc:dom.Document, top:base.NodeId, depth:u32)
+ priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Plan) {
+     grow(mut styles,doc)
+     let roots = std.mem.take(mut plan.roots)
+-    for r in roots { let _ = style_tree(e,mut doc,mut styles,mut plan,r,0,plan.all) }
++    let twins = Twins {}
++    for r in roots { let _ = style_tree(e,mut doc,mut styles,mut plan,mut twins,r,0,plan.all) }
+     // Ancestors first: what changes below them is then right the first time.
+     let order:Vec<(u32,base.NodeId)> = []
+     for n in plan.alone {
+@@ -892,8 +912,8 @@ priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Pla
+     order.sort_by { a, b => a.0.cmp(b.0) }
+     for item in order {
+         let n = item.1
+-        let more = style_tree(e,mut doc,mut styles,mut plan,n,0,false,true)
+-        if more != NOTHING { let _ = style_tree(e,mut doc,mut styles,mut plan,n,0,more == REMS) }
++        let more = style_tree(e,mut doc,mut styles,mut plan,mut twins,n,0,false,true)
++        if more != NOTHING { let _ = style_tree(e,mut doc,mut styles,mut plan,mut twins,n,0,more == REMS) }
+     }
+ }
+ 

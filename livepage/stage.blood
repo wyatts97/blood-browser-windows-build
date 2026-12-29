@@ -45,6 +45,8 @@ struct Stage {
     news: bool = false
     /// What each strip of the recording shows.
     marks: std.Map<u64, u64> = std.Map.new()
+    /// The last recording has the parts that the one before had.
+    alike: bool = false
     salt: u64 = 0
     /// The page waits to hear that its last picture is done.
     owed: bool = false
@@ -110,6 +112,11 @@ fn Stage.take(mut s: Stage, move o: web.Order) {
             s.jump = s.jump || act.jump
             s.us = act.us
             s.owed = true
+            s.alike = false
+            if s.act is .Some(old) {
+                s.alike = old.film.salt == act.film.salt && old.film.parts.len() == act.film.parts.len()
+                if s.alike { for i in 0..act.film.parts.len() { if old.film.parts[i].fixed != act.film.parts[i].fixed { s.alike = false } } }
+            }
             s.act = .Some(move act)
             s.news = true
             s.learn(false)
@@ -384,6 +391,13 @@ fn Stage.trim(mut s: Stage) {
     }
 }
 
+/// Whether a row of strips is where the wheel may soon come.
+fn Stage.near(s: Stage, row: i32) -> bool {
+    let h = s.h.to_i32()
+    let y = row * web.STRIP
+    y + web.STRIP > s.top - h * 2 && y < s.top + h * 3
+}
+
 /// Which strips the window is to show, and where the new ones are.
 fn Stage.frame(mut s: Stage, fresh: Vec<Job>, empty: u64) -> Vec<u8> {
     let o = std.bytes.Bytes.new()
@@ -413,8 +427,10 @@ fn Stage.frame(mut s: Stage, fresh: Vec<Job>, empty: u64) -> Vec<u8> {
             if (k >> 32).to_u32() != i { continue }
             let spot = Spot { part: i, row: k.to_u32().to_i32() }
             let mark = s.held.lookup(k) ?? 0
-            // A strip that looks different now, or that the page didn't record again, is of no use.
-            if s.marks.lookup(k) != .Some(mark) { stale.push(k); continue }
+            // A strip that looks different now is of no use.
+            // One that the page only hasn't got to yet stays until it does: older is better than white.
+            let waits = s.alike && !s.marks.contains(k) && s.near(spot.row)
+            if !waits && s.marks.lookup(k) != .Some(mark) { stale.push(k); continue }
             if mark == empty { continue }
             let place = KEEP
             for j in fresh { if j.spot == spot { place = j.place.to_u32() } }
