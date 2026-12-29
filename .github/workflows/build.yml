@@ -13,9 +13,9 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    # The compiler peaks at about 17 GB, so this machine has to use swap and may be slow.
-    timeout-minutes: 180
+    # Blood Browser builds its own ARM Linux program on this machine type, with swap, in 6 minutes.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,11 +37,13 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version | grep -F "blood $version "
       - name: Compile
-        env:
-          BLOOD_QUERY_V2_COLD: 1
+        # Without BLOOD_QUERY_V2_COLD, unlike upstream's Windows job: it is for 8 or more processors.
         run: |
           blood pkg fetch
           mkdir -p "$RUNNER_TEMP/win-ir"
+          while sleep 30; do free -m | awk '/Mem|Swap/ { printf "%s %s of %s MB  ", $1, $3, $2 } END { print "" }'; done &
+          monitor=$!
+          trap 'kill $monitor' EXIT
           /usr/bin/time -v -o "$RUNNER_TEMP/time.txt" \
             blood build app.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/win-ir"
       - name: Report time and memory
