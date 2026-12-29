@@ -116,21 +116,27 @@
          if omit.is_object() {
 --- a/pkg/engine/js/promise.blood
 +++ b/pkg/engine/js/promise.blood
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  priv const JOB_THEN: u8 = 1
  priv const JOB_ASSIMILATE: u8 = 2
  priv const JOB_CALL: u8 = 3
 +priv const JOB_PEER: u8 = 4
++pub const ALL_JOBS: u64 = 0xFFFF_FFFF_FFFF_FFFF
  
  pub fn Runtime.new_promise(mut rt: Runtime) -> Value {
      let v = rt.new_object_with(rt.proto(P_PROMISE), CLASS_PROMISE, 6)
-@@ -141,8 +142,12 @@
+@@ -141,8 +143,17 @@
      rt.jobs.push(Job { cause: rt.host.cause, kind: JOB_CALL, a: f, b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
  }
  
 -pub fn Runtime.run_jobs(mut rt: Runtime) fails { Throw } {
 +/// Run the promises that wait, and those they add, or no more than `most` of them.
-+pub fn Runtime.run_jobs(mut rt: Runtime, most: u64 = 0xFFFF_FFFF_FFFF_FFFF) fails { Throw } {
++pub fn Runtime.run_jobs(mut rt: Runtime, most: u64 = ALL_JOBS) fails { Throw } {
++    // Two documents can settle promises of each other in turn. The queue is worked through once, from the front.
++    if rt.draining { return }
++    rt.draining = true
++    defer { rt.draining = false }
++    if most == ALL_JOBS { rt.marked = 0 }
 +    let left = most
      while rt.next_job < rt.jobs.len() {
 +        if left == 0 { return }
@@ -138,11 +144,11 @@
          rt.safepoint()
          rt.poll()?
          let i = rt.next_job
-@@ -178,7 +183,13 @@
+@@ -178,7 +189,13 @@
      rt.poll()?
  }
  
-+/// The promises of another document go on when the queue gets here.
++/// A promise of another document has its turn here.
 +pub fn Runtime.enqueue_peer(mut rt: Runtime, doc: u32) {
 +    rt.jobs.push(Job { kind: JOB_PEER, a: Value.int(doc.to_i32()), b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
 +}
@@ -152,6 +158,30 @@
      if j.kind == JOB_CALL { let _ = rt.call_open(j.a, UNDEFINED, [])?; return }
      if j.kind == JOB_ASSIMILATE {
          run_executor(mut rt, j.a, j.c, j.b)
+--- a/pkg/engine/js/runtime.blood
++++ b/pkg/engine/js/runtime.blood
+@@ -283,6 +283,10 @@
+     /// A young collection under pressure retained the suspended native's
+     /// older garbage. Revisit it at the next unrestricted safepoint.
+     priv full_due: bool = false
++    /// `run_jobs` is at work, maybe further up the stack: it gets to whatever is added.
++    pub draining: bool = false
++    /// How many of the waiting jobs have their turn in the queue of a document that called this one.
++    pub marked: u64 = 0
+     pub debt: u64
+     pub gc_at: u64
+     pub gc_min: u64
+--- a/pkg/engine/js/trade.blood
++++ b/pkg/engine/js/trade.blood
+@@ -85,6 +85,8 @@
+     swap(mut a.gc_stress, mut b.gc_stress)
+     swap(mut a.gc_due, mut b.gc_due)
+     swap(mut a.full_due, mut b.full_due)
++    swap(mut a.draining, mut b.draining)
++    swap(mut a.marked, mut b.marked)
+     swap(mut a.debt, mut b.debt)
+     swap(mut a.gc_at, mut b.gc_at)
+     swap(mut a.gc_min, mut b.gc_min)
 --- a/pkg/engine/web/dom_mutate.blood
 +++ b/pkg/engine/web/dom_mutate.blood
 @@ -212,7 +212,7 @@
@@ -343,13 +373,13 @@
              // The browser called, not a script: promises go on before the next listener hears of it.
 -            if rt.host.events.quiet == 0 && rt.frames.is_empty() && rt.next_job == 0 && !rt.jobs.is_empty() {
 +            // The script can also be one of another document, which has its own frames.
-+            if rt.host.events.quiet == 0 && rt.host.html_api.bridge.depth == 0 && rt.frames.is_empty() && rt.next_job == 0 && !rt.jobs.is_empty() {
++            if rt.host.events.quiet == 0 && rt.host.html_api.bridge.depth == 0 && rt.frames.is_empty() && !rt.draining && rt.next_job < rt.jobs.len() {
                  timed_jobs(mut rt) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
              }
          }
 --- a/pkg/engine/web/frame_batch_tests.blood
 +++ b/pkg/engine/web/frame_batch_tests.blood
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,98 @@
 +/// Work a page saves up in promises, watches on removed nodes, and plain objects.
 +namespace web
 +
@@ -382,6 +412,22 @@
 +        order.length
 +        """)? == "0"
 +    assert p.evaluate("order.join()")? == "\"before,frame1,after,more1,frame2,end,more2\""
++}
++
++test "a frame and its page can settle promises of each other in turn" {
++    let p = input_page("<iframe></iframe>")?
++    defer p.close()
++    assert p.evaluate("""
++        var w=document.querySelector('iframe').contentWindow, b=w.document.createElement('button'), order=[], n=0;
++        w.order=order;
++        w.hear=t=>{Promise.resolve().then(()=>{order.push('page '+t); if(n++<3) b.click()})};
++        w.eval("var m=0; function go(){var k=++m; Promise.resolve().then(()=>{hear('a'+k); order.push('frame '+k)}).then(()=>{hear('b'+k)})}");
++        b.addEventListener('click',w.go);
++        b.click(); b.click();
++        Promise.resolve().then(()=>{order.push('last')});
++        order.length
++        """)? == "0"
++    assert p.evaluate("order.join()")? == "\"frame 1,frame 2,last,page a1,page a2,frame 3,page b1,frame 4,page b2,page a3,frame 5,page a4,page b3,page a5,page b4,page b5\""
 +}
 +
 +test "a removed subtree stays watched until the observers were told" {
@@ -455,35 +501,36 @@
      std.mem.swap(mut a.carry, mut b.carry)
 --- a/pkg/engine/web/html_heap.blood
 +++ b/pkg/engine/web/html_heap.blood
-@@ -148,11 +148,30 @@
+@@ -148,11 +148,31 @@
  priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
      ask_frame(mut rt)
      rt.no_gc -= 1
 -    // Promises settled there go on in a task of that document: this one that does nothing else.
 -    if rt.next_job < rt.jobs.len() && rt.host.html_api.bridge.depth == 1 { rt.host.schedule(.Details, NO_SLOT, 0, false) }
 +    // Promises settled there go on once the calling script has ended, in turn with those of the caller: a job in its
-+    // queue keeps their place. Should that never run, the end of the task gets to them.
++    // queue keeps the place of each. Should those never run, the end of the task gets to them.
 +    let from = rt.host.at
-+    let owes = rt.next_job < rt.jobs.len() && !rt.host.scheduler.owed.contains(from)
-+    if owes {
++    let owes = if rt.draining { 0u64 } else { (rt.jobs.len() - rt.next_job).saturating_sub(rt.marked) }
++    rt.marked += owes
++    if owes != 0 && !rt.host.scheduler.owed.contains(from) {
 +        rt.host.scheduler.owed.push(from)
 +        rt.host.schedule(.Microtask, NO_SLOT, 0, false)
 +    }
      rt.depth = back.depth
      peer_switch(mut rt, back.doc, back.pos)
      rt.host.html_api.bridge.depth -= 1
-+    if owes { rt.enqueue_peer(from) }
++    for _ in 0..owes { rt.enqueue_peer(from) }
 +}
 +
-+/// Run the promises that wait in document `doc`, unless that has happened.
++/// Run the next promise that waits in document `doc`, unless its own task got to it.
 +pub fn run_owed(mut rt: js.Runtime, doc: u32) {
 +    if doc == rt.host.at || !rt.host.scheduler.owed.contains(doc) { return }
-+    // One after the other with the caller's: what these add waits behind its next ones, if there are any.
-+    let alone = rt.next_job >= rt.jobs.len()
 +    let back = peer_enter(mut rt, doc) catch { js.Throw { .. } => { return } }
-+    rt.host.scheduler.owed.retain { d => d != doc }
-+    let jobs: u64 = if alone { 0xFFFF_FFFF_FFFF_FFFF } else { rt.jobs.len() - rt.next_job }
-+    rt.run_jobs(jobs) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
++    if rt.marked != 0 {
++        rt.marked -= 1
++        rt.run_jobs(1) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
++    }
++    if rt.marked == 0 { rt.host.scheduler.owed.retain { d => d != doc } }
 +    peer_leave(mut rt, back)
  }
  
@@ -509,6 +556,35 @@
  }
  
  /// Drain a promise checkpoint and, only for opt-in timings, attribute its inclusive
+@@ -157,7 +158,7 @@
+     if source_ix != NO_SLOT { rt.host.view.scripts.current = previous }
+     if capped && rt.terminated && !rt.out_of_memory && now() >= budget {
+         rt.jobs.clear()
+-        rt.next_job = 0
++        rt.next_job = 0; rt.marked = 0
+         rt.set_deadline(rt.host.deadline)
+         stop_guest(mut rt.host)
+         return true
+@@ -166,16 +167,16 @@
+     if over && (rt.host.tools.on || rt.host.tools.live) && now() < rt.host.deadline {
+         // Nobody waits for this page to be finished: a client is connected and goes on using it. Only the work that took
+         // too long is over, like after any other error.
+-        if micro { rt.jobs.clear(); rt.next_job = 0 }
++        if micro { rt.jobs.clear(); rt.next_job = 0; rt.marked = 0 }
+         rt.set_deadline(std.num.min(rt.host.deadline, deadline_in(1000)))
+         if !evaluation && late is .Some(v) { report_script_error(mut rt, v, source_ix) }
+         timed_jobs(mut rt) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
+-        if rt.terminated { rt.jobs.clear(); rt.next_job = 0 }
++        if rt.terminated { rt.jobs.clear(); rt.next_job = 0; rt.marked = 0 }
+         rt.set_deadline(rt.host.deadline)
+     } else if over {
+         // Do not resume a runaway checkpoint when eval reads the snapshot.
+         rt.jobs.clear()
+-        rt.next_job = 0
++        rt.next_job = 0; rt.marked = 0
+         rt.set_deadline(rt.host.deadline)
+         if rt.host.o.timings {
+             let why = if budget == rt.host.deadline { "job" } else if rt.host.settle_until != 0 && budget == rt.host.settle_until { "settle" } else { "script" }
 --- a/pkg/engine/web/page_settle.blood
 +++ b/pkg/engine/web/page_settle.blood
 @@ -18,6 +18,7 @@
