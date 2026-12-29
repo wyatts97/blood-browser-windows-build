@@ -423,10 +423,12 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
         .Go(url) => go(mut l, mut p, url)
         .Travel(by) => {
             l.failure = ""
+            p.by_person()
             p.host.travel(0, by.to_i64())
             p.make_journeys()
         }
         .Reload => {
+            p.by_person()
             let failed = if l.failure != "" { l.wanted.clone() } else if p.host.view.error.is_some() { p.host.doc.url.clone() } else { "" }
             if failed != "" { go(mut l, mut p, failed) }
             else { p.execute("location.reload()") catch { _ => {} } }
@@ -439,6 +441,7 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
             p.host.io.cancel(net.ReqId { raw: id })
         }
         .Mouse { kind, x, y, button, buttons, count, mods, dx, dy } => {
+            if buttons != 0 { p.by_person() }
             let q = web.Pointer {
                 at: base.Point { x, y }, button: button.to_i16(), buttons: buttons.to_u16(), count: count.to_i32()
                 shift: mods & SHIFT != 0, ctrl: mods & CTRL != 0, alt: mods & ALT != 0, meta: mods & META != 0
@@ -446,6 +449,7 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
             mouse(mut l, mut p, kind, move q, dx, dy)
         }
         .Key { down, repeat, mods, vk, location, key, code, text } => {
+            p.by_person()
             let k = web.Key {
                 key: move key, code: move code, vk, text: move text, location: location.to_u32(), repeat
                 shift: mods & SHIFT != 0, ctrl: mods & CTRL != 0, alt: mods & ALT != 0, meta: mods & META != 0
