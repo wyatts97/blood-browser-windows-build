@@ -10,7 +10,7 @@
          h.tap.gate.ready.push(.Failed { id, kind: .Aborted, message: "cancelled" })
 --- a/pkg/net/judge.blood
 +++ b/pkg/net/judge.blood
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,110 @@
 +/// Requests that wait until someone outside says whether they may leave: a browser window that blocks
 +/// adverts and trackers. A request the window refuses fails, as if its server weren't there.
 +namespace net
@@ -47,7 +47,7 @@
 +        .Frame => 1, .Style => 2, .Script | .Worker => 3, .Image => 4, .Font => 5, .Media => 6, .Fetch | .Xhr => 7, _ => 0
 +    }
 +    let top: view str = if req.top.is_empty() { req.referrer } else { req.top }
-+    o.push_u32_le((21 + req.url.len() + req.referrer.len() + top.len()).to_u32())
++    o.push_u32_le((22 + req.url.len() + req.referrer.len() + top.len()).to_u32())
 +    o.push_byte(12)
 +    o.push_u64_le(id.raw)
 +    o.push_byte(kind)
@@ -103,6 +103,11 @@
 +    let script = h.start(Request { url: "https://a.test/b.js", dest: .Script, referrer: "https://a.test/" })
 +    let gone = h.start(Request { url: "https://a.test/c.js", dest: .Script, referrer: "https://a.test/" })
 +    assert tx.len() == 1 && asked.len() == 3 && page.raw == 1
++    for _ in 0..3u64 {
++        // The first four bytes tell how many follow.
++        let q: Vec<u8> = asked.recv() catch { _ => [] }
++        assert q.len() > 4 && std.bytes.load_u32_le(q, 0).to_u64() == q.len() - 4
++    }
 +    h.cancel(gone)
 +    let _ = answers.send(.WsMessage { id: JUDGED, text: false, bytes: [gone.raw.to_u8(), 0, 0, 0, 0, 0, 0, 0] })
 +    let _ = answers.send(.WsMessage { id: JUDGED, text: false, bytes: [script.raw.to_u8(), 0, 0, 0, 0, 0, 0, 0] })
