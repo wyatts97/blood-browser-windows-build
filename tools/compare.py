@@ -142,7 +142,7 @@ class Chrome:
 
 
 def speedometer(program, folder, rounds):
-    """In halves, since our page runs out of script memory when it goes through all apps at once."""
+    """Each app in a page of its own, since ours stalls when it goes through many in one page."""
     with open(os.path.join(folder, "resources", "tests.mjs"), encoding="utf-8") as file:
         blocks = file.read().split("Suites.push(")[1:]
     # The apps of an ordinary run.
@@ -153,11 +153,8 @@ def speedometer(program, folder, rounds):
     results = {}
     for name in ("chrome", "ours"):
         found = results[name] = {}
-        for half in (apps[: len(apps) // 2], apps[len(apps) // 2 :]):
-            address = (
-                f"http://127.0.0.1:{server.server_port}/?startAutomatically"
-                f"&iterationCount={rounds}&suites={','.join(half)}"
-            )
+        for app in apps:
+            address = f"http://127.0.0.1:{server.server_port}/?startAutomatically&iterationCount={rounds}&suites={app}"
             if name == "chrome":
                 page = Chrome()
                 page.ask("Page.navigate", url=address)
@@ -165,13 +162,13 @@ def speedometer(program, folder, rounds):
                 page = Live(program, len(found), address)
             while True:
                 try:
-                    _, what, value = server.heard.get(timeout=240)
+                    _, what, value = server.heard.get(timeout=60)
                 except queue.Empty:
-                    what, value = "failed", "no answer for 4 minutes"
+                    what, value = "failed", f"{app}: no answer for a minute"
                 if what in ("failed", "fault"):
                     print(name, what, value)
                 if what == "suites":
-                    found.update({k: v for k, v in value.items() if k in half})
+                    found.update({k: v for k, v in value.items() if k == app})
                 if what in ("failed", "suites"):
                     break
             page.close()
