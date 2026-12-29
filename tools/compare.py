@@ -204,7 +204,7 @@ def sites(program, _folder, rounds):
                     loaded = page.loaded(30)
                     shown = page.value(FIRST) if loaded else None
                     whole = page.value(WHOLE)
-                    results[name].append((round(shown) if shown else None, ms(loaded, start), *whole))
+                    results[name].append((round(shown) if shown else None, ms(loaded, start), *(whole or [None])))
                 else:
                     page = Live(program, len(rows) * 10 + turn, "about:blank")
                     time.sleep(SETTLE)
