@@ -1,6 +1,6 @@
 --- a/pkg/net/intercept.blood
 +++ b/pkg/net/intercept.blood
-@@ -120,6 +120,7 @@
+@@ -120,6 +120,7 @@ pub fn Handle.follow_hop(mut h: Handle, id: ReqId, move head: Head) {
  /// A paused response may already be complete there. In either case give
  /// bindings exactly one terminal event, and never send the held request.
  pub fn Handle.cancel(mut h: Handle, id: ReqId) {
@@ -8,7 +8,7 @@
      if h.tap.mode != .Off && (h.withhold(id) || h.tap.gate.paused.contains(id.raw)) {
          h.drop_response(id)
          h.tap.gate.ready.push(.Failed { id, kind: .Aborted, message: "cancelled" })
---- a/pkg/net/judge.blood
+--- /dev/null
 +++ b/pkg/net/judge.blood
 @@ -0,0 +1,110 @@
 +/// Requests that wait until someone outside says whether they may leave: a browser window that blocks
@@ -123,7 +123,7 @@
 +}
 --- a/pkg/net/protocol.blood
 +++ b/pkg/net/protocol.blood
-@@ -370,6 +370,8 @@
+@@ -382,6 +382,8 @@ pub linear struct Handle {
      pub tx: std.sync.Sink<Cmd>
      pub rx: std.sync.Channel<Event>
      pub waker: Option<std.sys.Waker>
@@ -132,7 +132,7 @@
      pub next_id: u64
      /// Unix milliseconds when `std.perf.now_ns()` read `epoch_ns`, so a page can tell the date.
      pub epoch_ms: f64
-@@ -426,7 +428,7 @@
+@@ -438,7 +440,7 @@ pub fn Handle.local_id(mut h: Handle) -> ReqId {
  pub fn Handle.start(mut h: Handle, move req: Request) -> ReqId {
      let id = h.fresh_id()
      if h.tap.disable_cache { req.cache = .NoStore }
@@ -141,7 +141,7 @@
      id
  }
  
-@@ -444,6 +446,7 @@
+@@ -456,6 +458,7 @@ pub fn Handle.next(mut h: Handle, timeout_ns: u64) -> Option<Event> {
              other => return .Some(move other)
          }
      }
@@ -149,7 +149,7 @@
      match move h.rx.recv_timeout(timeout_ns) {
          .Ok(ev) => .Some(move ev)
          .Err(_) => .None
-@@ -457,7 +460,8 @@
+@@ -481,7 +484,8 @@ pub fn Handle.now_ms(h: Handle) -> f64 {
  
  pub fn Handle.close(move h: Handle) {
      h.send(.Quit)
@@ -161,7 +161,7 @@
      if move waker is .Some(w) { w.release() }
 --- a/pkg/net/tap.blood
 +++ b/pkg/net/tap.blood
-@@ -30,6 +30,8 @@
+@@ -30,6 +30,8 @@ pub struct Tap {
      pub mode: TapMode = .Off
      pub notes: Vec<TapNote> = []
      pub held: Vec<(ReqId, Request)> = []
@@ -170,7 +170,7 @@
      /// Set while the event loop itself waits. Any other wait is a script or a layout that can't go on
      /// without an answer, so nothing may be held then.
      pub patient: bool = false
-@@ -138,7 +140,7 @@
+@@ -138,7 +140,7 @@ pub fn Handle.send_socket(mut h: Handle, move c: Cmd) {
  /// Keep its original request id and the normal automation policy.
  pub fn Handle.resume_request(mut h:Handle,id:ReqId,move req:Request) {
      if h.tap.disable_cache { req.cache = .NoStore }

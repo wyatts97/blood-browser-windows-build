@@ -1,6 +1,6 @@
 --- a/pkg/engine/js/call.blood
 +++ b/pkg/engine/js/call.blood
-@@ -189,6 +189,7 @@
+@@ -209,6 +209,7 @@ pub fn Runtime.poll(mut rt: Runtime, force_clock: bool = false) fails { Throw }
          rt.weighed = made
          weigh(mut rt)?
      }
@@ -8,7 +8,7 @@
      rt.unweighed -= 1
  }
  
---- a/pkg/engine/web/glimpse.blood
+--- /dev/null
 +++ b/pkg/engine/web/glimpse.blood
 @@ -0,0 +1,138 @@
 +/// Scrolling goes on while a script runs. The page is as it was last laid out until the script changes it,
@@ -151,7 +151,7 @@
 +}
 --- a/pkg/engine/web/inspect.blood
 +++ b/pkg/engine/web/inspect.blood
-@@ -49,6 +49,7 @@
+@@ -49,6 +49,7 @@ pub struct PermissionOverride { pub origin: str, pub name: str, pub state: str }
  pub struct ToolDrag { pub doc: u32, pub items: Vec<(str, str)>, pub mask: u32 }
  
  pub linear struct Tools {
@@ -161,7 +161,7 @@
      pub no_policies: bool = false
 --- a/pkg/net/judge.blood
 +++ b/pkg/net/judge.blood
-@@ -10,6 +10,9 @@
+@@ -10,6 +10,9 @@ pub fn Handle.ask(mut h: Handle, move out: std.sync.Sink<Vec<u8>>) {
      if move (std.mem.replace(mut h.judge, .Some(move out))) is .Some(old) { old.release() }
  }
  

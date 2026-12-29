@@ -1,7 +1,6 @@
-diff -ru a2/pkg/engine/web/inspect.blood b2/pkg/engine/web/inspect.blood
---- a2/pkg/engine/web/inspect.blood	2026-12-29 05:08:00.196861367 -0600
-+++ b2/pkg/engine/web/inspect.blood	2026-12-29 05:13:36.759558974 -0600
-@@ -60,6 +60,11 @@
+--- a/pkg/engine/web/inspect.blood
++++ b/pkg/engine/web/inspect.blood
+@@ -60,6 +60,11 @@ pub linear struct Tools {
      pub window_x: i32 = 0
      pub window_y: i32 = 0
      pub minimized: bool = false
@@ -13,10 +12,9 @@ diff -ru a2/pkg/engine/web/inspect.blood b2/pkg/engine/web/inspect.blood
      pub force_focus: bool = false
      /// Emulated delay in ms and bytes per second down, for `navigator.connection`. 0 is no limit.
      pub net_delay: f64 = 0.0
-diff -ru a2/pkg/engine/web/loader_events.blood b2/pkg/engine/web/loader_events.blood
---- a2/pkg/engine/web/loader_events.blood	2026-12-29 05:08:00.192861002 -0600
-+++ b2/pkg/engine/web/loader_events.blood	2026-12-29 05:08:36.720200219 -0600
-@@ -24,7 +24,9 @@
+--- a/pkg/engine/web/loader_events.blood
++++ b/pkg/engine/web/loader_events.blood
+@@ -24,7 +24,9 @@ priv fn event_id(ev: net.Event) -> u64 {
  pub fn Host.on_event(mut h: Host, move ev: net.Event) {
      if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
      let id = event_id(ev)
@@ -26,10 +24,9 @@ diff -ru a2/pkg/engine/web/loader_events.blood b2/pkg/engine/web/loader_events.b
          if move ev is .WsMessage { bytes, .. } { h.tools.wire.push(move bytes) }
          return
      }
-diff -ru a2/pkg/engine/web/page.blood b2/pkg/engine/web/page.blood
---- a2/pkg/engine/web/page.blood	2026-12-29 05:08:00.188860636 -0600
-+++ b2/pkg/engine/web/page.blood	2026-12-29 05:08:36.720200219 -0600
-@@ -175,6 +175,12 @@
+--- a/pkg/engine/web/page.blood
++++ b/pkg/engine/web/page.blood
+@@ -175,6 +175,12 @@ priv fn pump_one(mut p: Page, until: u64) -> bool {
  pub fn Page.goto(mut p: Page, url: str) -> Loaded fails { LoadError } { p.goto_timed(url, 30_000)? }
  
  pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails { LoadError } {
@@ -42,7 +39,7 @@ diff -ru a2/pkg/engine/web/page.blood b2/pkg/engine/web/page.blood
      let until = deadline_in(timeout_ms)
      p.host.deadline = until
      let target = absolute(url)?
-@@ -182,7 +188,15 @@
+@@ -182,7 +188,15 @@ pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails {
      p.host.view.arrival = .Auto
      if p.host.view.phase is .Empty { journal_begin(mut p.host, p.host.at, target, .None) } else { restart_window(mut p, target) }
      p.host.navigate(target, "")
@@ -59,10 +56,9 @@ diff -ru a2/pkg/engine/web/page.blood b2/pkg/engine/web/page.blood
  }
  
  /// Load `text` as the document at `url`.
-diff -ru a2/pkg/engine/web/page_runtime.blood b2/pkg/engine/web/page_runtime.blood
---- a2/pkg/engine/web/page_runtime.blood	2026-12-29 05:13:36.731556425 -0600
-+++ b2/pkg/engine/web/page_runtime.blood	2026-12-29 05:13:36.759558974 -0600
-@@ -163,7 +163,7 @@
+--- a/pkg/engine/web/page_runtime.blood
++++ b/pkg/engine/web/page_runtime.blood
+@@ -163,7 +163,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
          return true
      }
      let over = rt.terminated && !rt.out_of_memory && budget != 0 && now() >= budget && (budget == cutoff || !evaluation)
@@ -71,10 +67,9 @@ diff -ru a2/pkg/engine/web/page_runtime.blood b2/pkg/engine/web/page_runtime.blo
          // Nobody waits for this page to be finished: a client is connected and goes on using it. Only the work that took
          // too long is over, like after any other error.
          if micro { rt.jobs.clear(); rt.next_job = 0 }
-diff -ru a2/pkg/engine/web/storage_area.blood b2/pkg/engine/web/storage_area.blood
---- a2/pkg/engine/web/storage_area.blood	2026-12-29 05:13:36.727556061 -0600
-+++ b2/pkg/engine/web/storage_area.blood	2026-12-29 05:13:36.759558974 -0600
-@@ -129,6 +129,7 @@
+--- a/pkg/engine/web/storage_area.blood
++++ b/pkg/engine/web/storage_area.blood
+@@ -128,6 +128,7 @@ pub fn Host.set_local_storage(mut h: Host, origin: str, items: Vec<(str, str)>)
  /// pending page resources. An offline test realm has no cookie authority.
  priv fn cookies(mut h: Host, line: str) -> str {
      if h.io.waker.is_none() { return "" }

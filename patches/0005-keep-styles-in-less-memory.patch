@@ -1,6 +1,6 @@
 --- a/pkg/css/sheet.blood
 +++ b/pkg/css/sheet.blood
-@@ -49,6 +49,7 @@
+@@ -49,6 +49,7 @@ priv fn sheet_of(text: str, base_url: str, mode: dom.Quirks, reader: bool) -> Sh
      let ctx = RuleCtx {}
      rules(mut sheet, s, 0, end_of(s), move ctx, 0)
      sheet.source = move s.text
@@ -8,7 +8,7 @@
      sheet
  }
  priv struct RuleCtx {
-@@ -161,7 +162,10 @@
+@@ -161,7 +162,10 @@ priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx
                  let .Some(names) = layer_names(s,a+1,z,body) else { continue }
                  layers = move names
              }
@@ -20,7 +20,7 @@
              if name == "layer" {
                  for part in layers {
                      let layer = part.clone()
---- a/pkg/css/tighten.blood
+--- /dev/null
 +++ b/pkg/css/tighten.blood
 @@ -0,0 +1,71 @@
 +namespace css

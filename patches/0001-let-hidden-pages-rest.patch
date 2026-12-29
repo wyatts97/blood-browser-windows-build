@@ -1,6 +1,6 @@
 --- a/pkg/engine/web/page_tasks.blood
 +++ b/pkg/engine/web/page_tasks.blood
-@@ -94,6 +94,8 @@
+@@ -98,6 +98,8 @@ pub struct Scheduler {
  }
  
  priv const FRAME_NS: u64 = 16_666_667
@@ -9,7 +9,7 @@
  
  /// When a frame that the current document asks for at `t` is due. Ticks come at the rate of a screen, and each has room
  /// for one frame. As in Chrome, a page that had none since the last tick gets that one at once, with the tick's time
-@@ -333,14 +335,26 @@
+@@ -338,14 +340,26 @@ priv fn next_task(mut p: Page, until: u64) -> u64 {
      // of skipping straight to the next virtual deadline.
      let limit = if frozen || p.host.hurry && until <= t && t < p.host.deadline { t + 1 } else { until }
      let wake = limit
