@@ -114,6 +114,44 @@
      for k in rt.own_keys(o.ix())? {
          let skip = false
          if omit.is_object() {
+--- a/pkg/engine/js/promise.blood
++++ b/pkg/engine/js/promise.blood
+@@ -5,6 +5,7 @@
+ priv const JOB_THEN: u8 = 1
+ priv const JOB_ASSIMILATE: u8 = 2
+ priv const JOB_CALL: u8 = 3
++priv const JOB_PEER: u8 = 4
+ 
+ pub fn Runtime.new_promise(mut rt: Runtime) -> Value {
+     let v = rt.new_object_with(rt.proto(P_PROMISE), CLASS_PROMISE, 6)
+@@ -141,8 +142,12 @@
+     rt.jobs.push(Job { cause: rt.host.cause, kind: JOB_CALL, a: f, b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
+ }
+ 
+-pub fn Runtime.run_jobs(mut rt: Runtime) fails { Throw } {
++/// Run the promises that wait, and those they add, or no more than `most` of them.
++pub fn Runtime.run_jobs(mut rt: Runtime, most: u64 = 0xFFFF_FFFF_FFFF_FFFF) fails { Throw } {
++    let left = most
+     while rt.next_job < rt.jobs.len() {
++        if left == 0 { return }
++        left -= 1
+         rt.safepoint()
+         rt.poll()?
+         let i = rt.next_job
+@@ -178,7 +183,13 @@
+     rt.poll()?
+ }
+ 
++/// The promises of another document go on when the queue gets here.
++pub fn Runtime.enqueue_peer(mut rt: Runtime, doc: u32) {
++    rt.jobs.push(Job { kind: JOB_PEER, a: Value.int(doc.to_i32()), b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
++}
++
+ priv fn run_job(mut rt: Runtime, j: Job) fails { Throw } {
++    if j.kind == JOB_PEER { web.run_owed(mut rt, j.a.as_int().to_u32()); return }
+     if j.kind == JOB_CALL { let _ = rt.call_open(j.a, UNDEFINED, [])?; return }
+     if j.kind == JOB_ASSIMILATE {
+         run_executor(mut rt, j.a, j.c, j.b)
 --- a/pkg/engine/web/dom_mutate.blood
 +++ b/pkg/engine/web/dom_mutate.blood
 @@ -212,7 +212,7 @@
@@ -311,7 +349,7 @@
          }
 --- a/pkg/engine/web/frame_batch_tests.blood
 +++ b/pkg/engine/web/frame_batch_tests.blood
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,82 @@
 +/// Work a page saves up in promises, watches on removed nodes, and plain objects.
 +namespace web
 +
@@ -328,6 +366,22 @@
 +    assert p.evaluate("w.runs")? == "1"
 +    assert p.evaluate("for (let i=0;i<5;i++) b.click(); w.runs")? == "1"
 +    assert p.evaluate("w.runs")? == "2"
++}
++
++test "promises of a frame and of the page that clicked in it take turns" {
++    let p = input_page("<iframe></iframe>")?
++    defer p.close()
++    assert p.evaluate("""
++        var w=document.querySelector('iframe').contentWindow, b=w.document.createElement('button'), order=[];
++        w.order=order;
++        w.eval("var n=0; function go(){Promise.resolve().then(()=>{order.push('frame'+(++n))}).then(()=>{order.push('more'+n)})}");
++        b.addEventListener('click',w.go);
++        Promise.resolve().then(()=>{order.push('before')});
++        b.click();
++        Promise.resolve().then(()=>{order.push('after'); b.click()}).then(()=>{order.push('end')});
++        order.length
++        """)? == "0"
++    assert p.evaluate("order.join()")? == "\"before,frame1,after,more1,frame2,end,more2\""
 +}
 +
 +test "a removed subtree stays watched until the observers were told" {
@@ -401,20 +455,39 @@
      std.mem.swap(mut a.carry, mut b.carry)
 --- a/pkg/engine/web/html_heap.blood
 +++ b/pkg/engine/web/html_heap.blood
-@@ -148,8 +148,11 @@
+@@ -148,11 +148,30 @@
  priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
      ask_frame(mut rt)
      rt.no_gc -= 1
 -    // Promises settled there go on in a task of that document: this one that does nothing else.
 -    if rt.next_job < rt.jobs.len() && rt.host.html_api.bridge.depth == 1 { rt.host.schedule(.Details, NO_SLOT, 0, false) }
-+    // Promises settled there go on once the calling script has ended, before anything else happens.
-+    if rt.next_job < rt.jobs.len() && !rt.host.scheduler.owed.contains(rt.host.at) {
-+        rt.host.scheduler.owed.push(rt.host.at)
++    // Promises settled there go on once the calling script has ended, in turn with those of the caller: a job in its
++    // queue keeps their place. Should that never run, the end of the task gets to them.
++    let from = rt.host.at
++    let owes = rt.next_job < rt.jobs.len() && !rt.host.scheduler.owed.contains(from)
++    if owes {
++        rt.host.scheduler.owed.push(from)
 +        rt.host.schedule(.Microtask, NO_SLOT, 0, false)
 +    }
      rt.depth = back.depth
      peer_switch(mut rt, back.doc, back.pos)
      rt.host.html_api.bridge.depth -= 1
++    if owes { rt.enqueue_peer(from) }
++}
++
++/// Run the promises that wait in document `doc`, unless that has happened.
++pub fn run_owed(mut rt: js.Runtime, doc: u32) {
++    if doc == rt.host.at || !rt.host.scheduler.owed.contains(doc) { return }
++    // One after the other with the caller's: what these add waits behind its next ones, if there are any.
++    let alone = rt.next_job >= rt.jobs.len()
++    let back = peer_enter(mut rt, doc) catch { js.Throw { .. } => { return } }
++    rt.host.scheduler.owed.retain { d => d != doc }
++    let jobs: u64 = if alone { 0xFFFF_FFFF_FFFF_FFFF } else { rt.jobs.len() - rt.next_job }
++    rt.run_jobs(jobs) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
++    peer_leave(mut rt, back)
+ }
+ 
+ /// Runtime contains native function pointers; Blood's std.mem.swap requires
 --- a/pkg/engine/web/loader_scripts.blood
 +++ b/pkg/engine/web/loader_scripts.blood
 @@ -222,7 +222,7 @@
@@ -457,7 +530,7 @@
      priv next: u32 = 0
      priv epoch: u64 = 0
      /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
-@@ -284,11 +286,18 @@
+@@ -284,11 +286,21 @@
      while i < p.host.scheduler.micro.len() {
          if i >= 100_000 || now() >= p.host.deadline {
              p.host.note("microtask limit")
@@ -472,7 +545,10 @@
          p.host.enter(m.0)
 -        let job = Task.Callback { kind: .Microtask, handle: m.1, stamp_ms: 0.0 }
 +        // Without a callback it's a task that does nothing itself: the promises of its document run at its end.
-+        if m.1 == NO_SLOT { p.host.scheduler.owed.retain { d => d != m.0 } }
++        if m.1 == NO_SLOT {
++            if !p.host.scheduler.owed.contains(m.0) { i += 1; continue }
++            p.host.scheduler.owed.retain { d => d != m.0 }
++        }
 +        let job = Task.Callback { kind: if m.1 == NO_SLOT { .Details } else { .Microtask }, handle: m.1, stamp_ms: 0.0 }
          let _ = dispatch(mut p, move job)
          i += 1
