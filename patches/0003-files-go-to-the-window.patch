@@ -66,6 +66,63 @@
  /// The address keeps the fragment it was asked with: responses never carry one.
  priv fn with_fragment(url: str, asked: str) -> str {
      let out = base.own(url)
+--- a/pkg/engine/web/loader_fonts.blood
++++ b/pkg/engine/web/loader_fonts.blood
+@@ -17,7 +17,8 @@
+ priv const FONT_HEAD: u64 = 1_048_576
+ priv const FONT_TAIL: u64 = 524_288
+ @derive(Copy)
+-pub struct FontRead { pub ix: u32, pub sampled: bool }
++/// `listing` is a read that only finds out what a file offers.
++pub struct FontRead { pub ix: u32, pub sampled: bool, pub listing: bool = false }
+ 
+ /// At most one reusable system index per worker. ListFonts must verify
+ /// *all* source files again before even one entry can be used.
+@@ -161,7 +162,7 @@
+     for i in 0..h.font.files.len() {
+         if !h.db.has_file(h.font.files[i].path) {
+             let sample = h.font.files[i].size > FONT_HEAD + FONT_TAIL
+-            read_font_file(mut h, i.to_u32(), sample)
++            read_font_file(mut h, i.to_u32(), sample, true)
+         }
+     }
+     if h.font.reading == 0 { finish_font_scan(mut h) }
+@@ -187,9 +188,9 @@
+     p.ends_with(".ttf") || p.ends_with(".otf") || p.ends_with(".ttc") || p.ends_with(".otc") || p.ends_with(".dfont")
+ }
+ 
+-priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false) {
++priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false, listing: bool = false) {
+     let id = h.io.local_id()
+-    h.loads.insert(id.raw, Pending { doc: 0, what: .FontFile(FontRead { ix, sampled }) })
++    h.loads.insert(id.raw, Pending { doc: 0, what: .FontFile(FontRead { ix, sampled, listing }) })
+     h.font.reading += 1
+     let sample: Option<net.FileSample> = if sampled {
+         .Some(net.FileSample { size: h.font.files[ix].size, head: FONT_HEAD, tail: FONT_TAIL })
+@@ -201,16 +202,21 @@
+     if h.font.reading > 0 { h.font.reading -= 1 }
+     let ix = read.ix
+     let data = (move bytes).unwrap_or([])
+-    if read.sampled || h.font.phase is .Indexing {
++    // Also when nobody waits for the list any more: kept whole, all fonts together take 200 MB.
++    if read.listing || h.font.phase is .Indexing {
+         let head = if read.sampled { FONT_HEAD } else { 0 }
+         h.db.index_file(h.font.files[ix].path, h.font.files[ix].size, h.font.files[ix].mtime, data, head)
+         if !h.db.has_file(h.font.files[ix].path) {
+             // A table fell in the gap or the file changed since listing.
+             // Retry once with the full file before giving up on this path.
+-            if read.sampled { read_font_file(mut h, ix) }
++            if read.sampled { read_font_file(mut h, ix, false, true) }
+             else { h.font.watch.clear() }
+         }
+         if h.font.reading == 0 && h.font.phase is .Indexing { save_fonts(mut h) }
++        else if h.font.reading == 0 {
++            // Too late for this page, but the next one needn't do it again.
++            h.io.send(.SaveCache { name: net.FONT_CACHE, bytes: h.db.save_index() })
++        }
+     } else {
+         // Empty bytes mark the file as unusable, so it isn't asked for again.
+         h.db.add_file(h.font.files[ix].path, move data)
 --- a/pkg/engine/web/page_navigation.blood
 +++ b/pkg/engine/web/page_navigation.blood
 @@ -2,6 +2,9 @@
