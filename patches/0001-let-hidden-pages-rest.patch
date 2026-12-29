@@ -1,0 +1,41 @@
+--- a/pkg/engine/web/page_tasks.blood
++++ b/pkg/engine/web/page_tasks.blood
+@@ -94,6 +94,8 @@
+ }
+ 
+ priv const FRAME_NS: u64 = 16_666_667
++/// How often a hidden page gets a turn for timers.
++priv const REST_NS: u64 = 1_000_000_000
+ 
+ /// When a frame that the current document asks for at `t` is due. Ticks come at the rate of a screen, and each has room
+ /// for one frame. As in Chrome, a page that had none since the last tick gets that one at once, with the tick's time
+@@ -333,14 +335,26 @@
+     // of skipping straight to the next virtual deadline.
+     let limit = if frozen || p.host.hurry && until <= t && t < p.host.deadline { t + 1 } else { until }
+     let wake = limit
++    let rests = p.host.tools.minimized && !frozen && !p.host.hurry
++    let origin = p.host.scheduler.epoch
+     for i in 0..n {
+         let a: view Alarm = p.host.scheduler.alarms[i]
+         if frozen && !p.host.scheduler.stepping && a.kind is .Timer | .Idle | .Animation { continue }
+         if a.kind is .Idle && a.at > t {
+             if idle == n { idle = i }
+-        } else if a.at < limit && (pick == n || ready_before(a, p.host.scheduler.alarms[pick], t)) {
+-            pick = i
+-            wake = a.at
++        } else {
++            // Nobody sees a hidden page: its timers and frames wait for the next whole second, so that
++            // everything it does then takes one turn.
++            let due = if rests && a.kind is .Timer | .Animation && a.at > origin {
++                a.at + (REST_NS - (a.at - origin) % REST_NS) % REST_NS
++            } else { a.at }
++            let first = pick == n || (if rests && (due > t || wake > t) { due < wake } else {
++                ready_before(a, p.host.scheduler.alarms[pick], t)
++            })
++            if due < limit && first {
++                pick = i
++                wake = due
++            }
+         }
+     }
+     if wake > t {

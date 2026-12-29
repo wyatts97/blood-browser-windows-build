@@ -29,6 +29,10 @@ pub enum Command {
     /// Asks for the selected text.
     Copy
     Quit
+    /// Whether anyone can see the page. A hidden one rests.
+    Visible(bool)
+    /// Frees memory, one bit for each way (`tidy` in main.blood), and tells what is used.
+    Tidy(u8)
 }
 
 pub const SHIFT: u8 = 1
@@ -107,6 +111,8 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
         9 => .Shown(get_u8(b, mut r)?)
         10 => .Copy
         11 => .Quit
+        12 => .Visible(get_u8(b, mut r)? != 0)
+        13 => .Tidy(get_u8(b, mut r)?)
         _ => fail BadMessage {}
     }
     if r.at != b.len() { fail BadMessage {} }
@@ -175,6 +181,8 @@ pub fn say_hover(mut o: std.bytes.Bytes, cursor: str, link: str) {
 }
 /// The page wants this address in a new tab.
 pub fn say_open(mut o: std.bytes.Bytes, url: str) { begin(mut o, 4); put_text(mut o, short(url)); finish(mut o) }
+/// What the page's memory is used for, in words for a person.
+pub fn say_memory(mut o: std.bytes.Bytes, text: str) { begin(mut o, 6); put_text(mut o, text); finish(mut o) }
 pub fn say_copied(mut o: std.bytes.Bytes, text: str) { begin(mut o, 5); put_text(mut o, short(text)); finish(mut o) }
 
 test "commands are read, and cut or padded ones are refused" {
@@ -183,6 +191,8 @@ test "commands are read, and cut or padded ones are refused" {
     for n in 0..go.len() { assert (try decode(go[0..n])).is_err() }
     go.push(0)
     assert (try decode(go)).is_err()
+    let hide: Vec<u8> = [12, 0]
+    assert (try decode(hide)) is .Ok(.Visible(v)) && !v
     let size: Vec<u8> = [1, 128, 7, 0, 0, 56, 4, 0, 0, 0, 0, 192, 63, 0]
     assert (try decode(size)) is .Ok(.Resize { width: 1920, height: 1080, dark: false, .. })
     size[1] = 0

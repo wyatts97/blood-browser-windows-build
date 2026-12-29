@@ -14,4 +14,8 @@ Blood Browser is under the MIT licence, copyright Context.dev and Blood Browser 
 
 `livepage/` is a small Blood program that keeps one page of the engine alive for a browser window. It takes mouse, keyboard and navigation messages over standard input, and paints into memory it shares with the window. `livepage/wire.blood` describes the messages. The "Build live page for Windows" workflow builds it.
 
+This build changes the engine: `patches/` holds each change. The other workflow builds the engine unmodified.
+
+"Measure live pages on Windows" shows where the memory of ten live pages goes (`tools/measure.py`).
+
 Parts of it follow Blood Browser's own remote control (`pkg/app/cdp_*.blood`), which has the MIT licence.

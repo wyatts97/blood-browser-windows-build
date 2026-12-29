@@ -30,8 +30,8 @@ SITES = [
 ]
 PICTURES = 3840 * 2160 * 4 * 2
 MB = 1024 * 1024
-HELLO, RESIZE, GO, SHOWN, QUIT = 0, 1, 2, 9, 11
-FRAME, STATUS = 1, 2
+HELLO, RESIZE, GO, SHOWN, QUIT, VISIBLE, TIDY = 0, 1, 2, 9, 11, 12, 13
+FRAME, STATUS, MEMORY = 1, 2, 6
 
 
 class Region(ctypes.Structure):
@@ -73,7 +73,7 @@ def text(value):
 class Page:
     def __init__(self, program, number, address, shown):
         self.address, self.shown = address, shown
-        self.title, self.loading, self.frames = "", True, 0
+        self.title, self.loading, self.frames, self.memory_text = "", True, 0, ""
         name = f"livepage-measure-{os.getpid()}-{number}"
         self.memory = mmap.mmap(-1, PICTURES, tagname=name)
         self.process = subprocess.Popen(
@@ -84,6 +84,8 @@ class Page:
         )
         self.send(HELLO, struct.pack("<I", 1))
         self.send(RESIZE, struct.pack("<IIfB", 1280, 720, 1.0, 0))
+        if not shown:
+            self.send(VISIBLE, b"\0")
         if address != "about:blank":
             self.send(GO, text(address))
         threading.Thread(target=self.read, daemon=True).start()
@@ -100,6 +102,8 @@ class Page:
                 self.frames += 1
                 if self.shown:
                     self.send(SHOWN, body[1:2])
+            elif body[0] == MEMORY:
+                self.memory_text = body[5:].decode()
             elif body[0] == STATUS:
                 at, texts = 1, []
                 for _ in range(2):
@@ -139,6 +143,20 @@ def main():
             f"  allocations: {sum(big) / MB:.0f} MB in {len(big)} of 1 MB or more, {small / MB:.0f} MB in smaller ones\n"
             f"  largest: " + " ".join(f"{size / MB:.1f}" for size in big[:16])
         )
+    print("\nPrivate MB after each way to free memory:")
+    for ways, name in ((0, "before"), (1, "garbage"), (2, "painted"), (4, "spare"), (8, "unused")):
+        for page in pages:
+            page.memory_text = ""
+            page.send(TIDY, bytes([ways]))
+        end = time.time() + 20
+        while time.time() < end and not all(page.memory_text for page in pages):
+            time.sleep(0.1)
+        time.sleep(0.5)
+        sizes = [page.private() / MB for page in pages]
+        print(f"{name:8}" + " ".join(f"{size:5.0f}" for size in sizes) + f"   total {sum(sizes):.0f}")
+        if ways in (0, 4):
+            for page in pages:
+                print(f"    {page.address[:40]}: {page.memory_text[:900]}")
     for page in pages:
         page.send(QUIT)
     for page in pages:

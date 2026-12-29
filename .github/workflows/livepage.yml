@@ -28,6 +28,8 @@ jobs:
       - name: Add the program to the engine's workspace
         run: |
           cp -r own/livepage pkg/livepage
+          # Our changes to the engine, each explained in its own code.
+          for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
           rm -rf own
       - name: Install the build tools
         run: |

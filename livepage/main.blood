@@ -17,6 +17,11 @@ const FRAME: u64 = 16 * MILLISECOND
 const FIRST_LOOK: u64 = 100 * MILLISECOND
 const LAST_LOOK: u64 = 2000 * MILLISECOND
 const LOAD_TIMEOUT_MS: u64 = 30_000
+/// A page is tidied this long after it loaded or was hidden, and a hidden one again now and then.
+const TIDY_SOON: u64 = 2000 * MILLISECOND
+const TIDY_AGAIN: u64 = 30_000 * MILLISECOND
+/// Responses each page keeps for itself.
+const CACHE_BYTES: u64 = 8_388_608
 
 shareable extern service Native {
     @target(os: "windows")
@@ -27,6 +32,10 @@ shareable extern service Native {
     fn map_view(handle: u64, access: u32, high: u32, low: u32, bytes: u64) -> u64 = "MapViewOfFile"
     @target(os: "windows")
     fn copy(to: u64, from: [u8]) -> u64 = "memcpy"
+    @target(os: "windows")
+    fn process_heap() -> u64 = "GetProcessHeap"
+    @target(os: "windows")
+    fn compact(heap: u64, flags: u32) -> u64 = "HeapCompact"
 }
 const MAP_WRITE: u32 = 2
 
@@ -51,6 +60,10 @@ struct Live {
     link: str = ""
     over: u32 = 0
     quit: bool = false
+    hidden: bool = false
+    /// When to tidy next, 0 for not planned, and whether that was done since the page loaded.
+    tidy_at: u64 = 0
+    tidied: bool = false
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -70,7 +83,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
         if memory == 0 || bytes == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
         // A page from the web gets no files. What it may reach on the local network is still open.
-        let config = net.Config { allow_file: false }
+        let config = net.Config { allow_file: false, cache_bytes: CACHE_BYTES }
         net.with_io(config, { move io => serve(move io, Live { memory, room: bytes / SLOTS }) })
         0
     }
@@ -100,7 +113,8 @@ fn serve(move io: net.Handle, move live: Live) needs { std.sys.Stdio, std.tasks.
             p.host.enter(p.top)
             let next = show(mut l, mut p)
             report(mut l, mut p)
-            let _ = p.pump(next)
+            rest(mut l, mut p)
+            let _ = p.pump(if l.tidy_at != 0 { std.num.min(next, l.tidy_at) } else { next })
         }
         p.close()
         std.tasks.Task.join_ok(move reading)
@@ -136,7 +150,82 @@ fn read_exactly(mut b: std.bytes.Bytes, n: u64) -> bool needs { std.sys.Stdio } 
     }
 }
 
-fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio } {
+fn set_visible(mut l: Live, mut p: web.Page, seen: bool) {
+    if l.hidden == !seen { return }
+    l.hidden = !seen
+    p.host.tools.minimized = l.hidden
+    l.tidy_at = if l.hidden { std.perf.now_ns() + TIDY_SOON } else { 0 }
+    // Paint afresh when it is seen again.
+    l.waiting = false
+    l.hash = 0
+    l.marks = 0
+    l.drawn = 0
+    if p.open_heap(p.top) is .Some(h) {
+        let target = web.node_target(p.runtimes[h.ix].host.doc, p.runtimes[h.ix].host.doc.root)
+        let _ = web.fire_event(mut p.runtimes[h.ix], target, "visibilitychange", true, false, false)
+        p.close_heap(h)
+    }
+}
+
+/// Plans to tidy once a page has loaded, and does it when it is time.
+fn rest(mut l: Live, mut p: web.Page) needs { Native } {
+    let now = std.perf.now_ns()
+    p.host.enter(p.top)
+    if p.host.view.phase is .Complete {
+        if !l.tidied && l.tidy_at == 0 { l.tidy_at = now + TIDY_SOON }
+    } else {
+        l.tidied = false
+    }
+    if l.tidy_at == 0 || now < l.tidy_at { return }
+    tidy(mut p, if l.hidden { GARBAGE | PAINTED | SPARE | UNUSED } else { GARBAGE | UNUSED })
+    l.tidied = true
+    l.tidy_at = if l.hidden { now + TIDY_AGAIN } else { 0 }
+}
+
+/// What scripts no longer use.
+const GARBAGE: u8 = 1
+/// Decoded pictures and drawn letters, which painting makes again.
+const PAINTED: u8 = 2
+/// Room that lists kept for growing.
+const SPARE: u8 = 4
+/// What the program holds without using goes back to Windows.
+const UNUSED: u8 = 8
+
+fn tidy(mut p: web.Page, ways: u8) needs { Native } {
+    if ways & GARBAGE != 0 {
+        for doc in 0..p.host.documents() { p.collect_garbage(doc) }
+    }
+    if ways & PAINTED != 0 { p.host.paint_cache = paint.Cache.new() }
+    if ways & SPARE != 0 {
+        for i in 0..p.runtimes.len() {
+            p.runtimes[i].heap.shrink_to_fit()
+            p.runtimes[i].latin.shrink_to_fit()
+            p.runtimes[i].wide.shrink_to_fit()
+        }
+    }
+    if ways & UNUSED != 0 { let _ = Native.compact(Native.process_heap(), 0) }
+}
+
+fn memory(p: web.Page) -> str {
+    let kb = 1024
+    let pictures: u64 = 0
+    let drawn: u64 = 0
+    for picture in p.host.pictures.items {
+        match picture {
+            .Encoded(file) => pictures += file.bytes.len()
+            .Pixels(bitmap) => drawn += bitmap.px.len()
+            _ => {}
+        }
+    }
+    let text = "in memory ${(std.perf.rss_bytes() ?? 0) / kb} KB, ${p.host.documents()} documents, picture files ${pictures / kb} KB, drawn ${drawn / kb} KB, scripts:"
+    for i in 0..p.runtimes.len() {
+        let rt: view js.Runtime = p.runtimes[i]
+        text.push(" [live ${rt.live_bytes / kb} heap ${rt.heap.len() * 8 / kb} of ${rt.heap.cap() * 8 / kb} text ${rt.latin.cap() / kb}+${rt.wide.cap() * 2 / kb} code ${rt.metadata_bytes / kb} buffers ${rt.buffer_bytes / kb} KB, ${rt.gc_count} collections]")
+    }
+    text
+}
+
+fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Native } {
     p.host.enter(p.top)
     // Whatever the window says may change the page, so look at it soon.
     l.look = FIRST_LOOK
@@ -176,6 +265,13 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio } {
         .Text(text) => {
             let doc = key_doc(mut p)
             if p.open_heap(doc) is .Some(h) { web.user_text(mut p.runtimes[h.ix], text); p.close_heap(h) }
+        }
+        .Visible(seen) => set_visible(mut l, mut p, seen)
+        .Tidy(ways) => {
+            tidy(mut p, ways)
+            say_memory(mut l.out, memory(p))
+            send(l)
+            l.out.clear()
         }
         .Shown(slot) => { l.showing = .Some(slot); l.waiting = false }
         .Copy => {
@@ -364,6 +460,7 @@ fn page_marks(mut p: web.Page) -> u64 {
 /// Paints when something changed and the window is ready. Answers when to look again.
 fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     let now = std.perf.now_ns()
+    if l.hidden { return now + LAST_LOOK }
     if now < l.drawn + FRAME { return l.drawn + FRAME }
     let _ = p.present()
     let marks = page_marks(mut p)
