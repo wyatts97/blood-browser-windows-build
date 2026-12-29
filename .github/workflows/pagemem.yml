@@ -1,0 +1,61 @@
+name: Build the memory check for Linux
+
+# pagemem/ loads one page, so a heap profiler can tell which part of the engine holds its memory.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Blood Browser v0.1.12. The commit is pinned, because a tag can be moved.
+  ENGINE_COMMIT: a14972a33970b607dfe22ae0657918fe6bc9c643
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: context-dot-dev/blood-browser
+          ref: ${{ env.ENGINE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: own
+          persist-credentials: false
+      - name: Add the program to the engine's workspace
+        run: |
+          cp -r own/pagemem pkg/pagemem
+          # Our changes to the engine, each explained in its own code.
+          for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
+          rm -rf own
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          packaging/ci/provision-compiler-memory.sh
+      - name: Install the engine's pinned Blood compiler
+        run: |
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          installer="$RUNNER_TEMP/blood-install.sh"
+          curl -fsSL --retry 3 -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $installer" | sha256sum -c -
+          sh "$installer" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version | grep -F "blood $version "
+      - name: Build
+        run: |
+          blood pkg fetch
+          blood check pagemem --all-errors
+          mkdir out
+          blood build pagemem.main --release --symbols -o out/pagemem
+          cp LICENSE out/LICENSE.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pagemem-linux-x64
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+

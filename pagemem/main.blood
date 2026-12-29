@@ -1,0 +1,76 @@
+/// pagemem ADDRESS SECONDS HOSTS: opens the page, works on it for this long, then only waits. Requests to
+/// a host in the file HOSTS, one in each line, are refused.
+namespace pagemem
+
+const SECOND: u64 = 1_000_000_000
+const TURN_MS: u64 = 30_000
+
+/// Answers what `judge.blood` asks until an empty question.
+fn answer(questions: std.sync.Channel<Vec<u8>>, events: std.sync.Sink<net.Event>, hosts: std.Map<str, bool>) {
+    loop {
+        let q = questions.recv() catch { _ => return }
+        if q.is_empty() { return }
+        let size = q[14].to_u64() | (q[15].to_u64() << 8) | (q[16].to_u64() << 16)
+        let url = std.text.from_utf8_lossy(q[18..18 + size])
+        let _ = events.send(.WsMessage { id: net.JUDGED, text: refused(url, hosts), bytes: q[5..13].to_vec() })
+    }
+}
+
+fn refused(url: str, hosts: std.Map<str, bool>) -> bool {
+    let u = std.url.parse(url) catch { _ => return false }
+    let host = u.host.clone()
+    loop {
+        if hosts.contains_str(host) { return true }
+        let dot = host.find(".") ?? return false
+        host = host[dot + 1..].clone()
+    }
+}
+
+fn work(move io: net.Handle, url: str, seconds: u64, hosts: std.Map<str, bool>) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let questions = std.sync.Channel.unbounded<Vec<u8>>()
+    let events = io.rx.sink()
+    io.ask(questions.sink())
+    let end = questions.sink()
+    scope {
+        let answering = fork { answer(questions, events, hosts) }
+        let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
+        p.host.tools.live = true
+        let _ = p.set_content("", "about:blank")
+        p.start(url, TURN_MS) catch { e => std.sys.Stdio.eprintln(e.message) }
+        let until = std.perf.now_ns() + seconds * SECOND
+        while std.perf.now_ns() < until {
+            p.host.deadline = web.deadline_in(TURN_MS)
+            p.host.enter(p.top)
+            if !(p.host.view.phase is .Requested) {
+                let _ = p.present()
+                p.host.enter(p.top)
+                p.host.ensure_layout()
+            }
+            let _ = p.pump(std.num.min(until, std.perf.now_ns() + SECOND / 10))
+        }
+        p.host.enter(p.top)
+        std.sys.Stdio.eprintln("ready: ${p.title()}, ${p.host.documents()} documents")
+        // The profiler takes its picture now.
+        std.time.sleep(std.time.seconds(20))
+        p.close()
+        let _ = end.send([])
+        std.tasks.Task.join_ok(move answering)
+    }
+    end.release()
+    events.release()
+    questions.release()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    provide { std.os.Libc, std.tasks.PoolTasks } {
+        if args.len() != 3 { std.sys.Stdio.eprintln("usage: pagemem ADDRESS SECONDS HOSTS"); return 2 }
+        let hosts: std.Map<str, bool> = std.Map.new()
+        let list = std.sys.Fs.read_text(args[2]) catch { _ => "" }
+        for line in list.lines() { if !line.is_empty() { hosts.insert(line.clone(), true) } }
+        let seconds = std.num.parse_u64(args[1]) ?? 20
+        let config = net.Config { allow_file: false }
+        net.with_io(config, { move io => work(move io, args[0], seconds, hosts) })
+        0
+    }
+}
