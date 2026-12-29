@@ -139,7 +139,9 @@ def speedometer(program, folder, rounds):
     with open(os.path.join(folder, "resources", "tests.mjs"), encoding="utf-8") as file:
         blocks = file.read().split("Suites.push(")[1:]
     # The apps of an ordinary run.
-    apps = [re.search(r'name: "([^"]+)"', b)[1] for b in blocks if not re.search(r"^    disabled: true", b, re.M)]
+    apps = [
+        re.search(r'name: "([^"]+)"', b)[1] for b in blocks if not re.search(r"^    disabled: true", b, re.MULTILINE)
+    ]
     server = pages.serve(folder)
     results = {}
     for name in ("chrome", "ours"):
@@ -238,25 +240,32 @@ def typing(program, folder, _rounds):
         except queue.Empty:
             print("ours: a key without a picture")
         page.key(0, "a")
+    time.sleep(1)
     page.close()
+    print("in order:", " ".join(f"{t:.0f}" for t in times))
     tell_times("ours, until the picture is ready", times)
+    tell_times("ours, by the page's own clock", heard_keys(server))
 
     page = Chrome()
     page.ask("Page.navigate", url=address)
     time.sleep(3)
-    page.value("""window.seen = []; document.getElementById("i").focus();
-        new PerformanceObserver((l) => l.getEntries().forEach((e) => e.name == "keydown" && seen.push(e.duration)))
-        .observe({ type: "event", durationThreshold: 16 })""")
+    page.value("document.getElementById('i').focus()")
     for i in range(KEYS):
         time.sleep(0.2 + i * 0.0037)
         key = {"key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65}
         page.ask("Input.dispatchKeyEvent", type="keyDown", text="a", **key)
         page.ask("Input.dispatchKeyEvent", type="keyUp", **key)
     time.sleep(1)
-    times = page.value("seen") or []
     letters = page.value("document.getElementById('i').value.length")
     page.close()
-    tell_times(f"chrome, until it is on screen, those of 16 ms or more ({letters} letters)", times)
+    tell_times(f"chrome, by the page's own clock ({letters} letters)", heard_keys(server))
+
+
+def heard_keys(server):
+    times = []
+    while not server.heard.empty():
+        times.append(server.heard.get()[2])
+    return times
 
 
 def tell_times(name, times):

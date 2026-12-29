@@ -33,7 +33,17 @@ Client.handleError = function (error) {
 """
 
 TYPING = b"""<!doctype html><title>Typing</title><body style="margin:0"><input id=i autofocus
-style="position:absolute;left:0;top:0;width:600px;height:40px;font:24px sans-serif">"""
+style="position:absolute;left:0;top:0;width:600px;height:40px;font:24px sans-serif"><script>
+// From the press until the frame with its letter is drawn: the first task after the next frame.
+onkeydown = (e) => requestAnimationFrame(() => {
+    const after = new MessageChannel();
+    after.port1.onmessage = () => {
+        const took = performance.now() - e.timeStamp;
+        fetch("/tell", { method: "POST", body: JSON.stringify(["key", took]) });
+    };
+    after.port2.postMessage(0);
+});
+</script>"""
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -72,6 +82,8 @@ def serve(folder, port=0):
         ("127.0.0.1", port), lambda *a, **k: Handler(*a, directory=str(folder), **k)
     )
     server.heard = queue.Queue()
+    # A browser that is closed breaks its connections off.
+    server.handle_error = lambda *_: None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
