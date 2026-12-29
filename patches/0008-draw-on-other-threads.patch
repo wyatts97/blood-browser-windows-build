@@ -73,8 +73,68 @@
      rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.surface = raster.Canvas.over(move b.bm)
  }
  
+--- a/pkg/engine/web/dom_custom.blood
++++ b/pkg/engine/web/dom_custom.blood
+@@ -54,7 +54,7 @@ pub struct CustomState {
+     priv waiting: Map<u64, js.Value> = Map.new()
+     /// Nodes below this index have been looked at after parsing.
+     priv seen: u32 = 0
+-    priv defining: Set<u32> = Set.new()
++    priv defining: Map<u32, u32> = Map.new()
+     priv registries: Vec<js.Value> = []
+     priv constructing: Vec<u32> = []
+ }
+@@ -103,7 +103,7 @@ pub fn CustomElementRegistry_define(mut rt: js.Runtime, this: Ref, name: str, ct
+         local = rt.host.doc.atoms.intern(tag)
+     }
+     if rt.host.dom.custom.defining.contains(this.ix) { fail dom_error(mut rt, "NotSupportedError", "An element is being defined already") }
+-    let _ = rt.host.dom.custom.defining.insert(this.ix)
++    rt.host.dom.custom.defining.insert(this.ix, 0)
+     let made = try read_definition(mut rt, a, local, ctor)
+     let _ = rt.host.dom.custom.defining.remove(this.ix)
+     let d = made?
+@@ -598,7 +598,7 @@ pub fn HTMLElement_attach_internals(mut rt: js.Runtime, this: base.NodeId) -> Ha
+     if rt.host.dom.has_internals.contains(this.ix) { bad = .Some("internals were attached already") }
+     if rt.host.dom.custom.of_node.lookup(this.ix).is_none() { bad = .Some("the element is not custom") }
+     if bad is .Some(why) { fail dom_error(mut rt, "NotSupportedError", "attachInternals: $why") }
+-    rt.host.dom.has_internals.insert(this.ix)
++    rt.host.dom.has_internals.insert(this.ix, 0)
+     add_element_internals(mut rt, ElementInternals { on: this })
+ }
+ 
+--- a/pkg/engine/web/dom_state.blood
++++ b/pkg/engine/web/dom_state.blood
+@@ -44,7 +44,7 @@ pub struct DomState {
+     priv manual_slot: Map<u32, base.NodeId> = Map.new()
+     /// Form-associated custom elements, and elements with internals.
+     priv form_customs: Vec<FormCustom> = []
+-    priv has_internals: Set<u32> = Set.new()
++    priv has_internals: Map<u32, u32> = Map.new()
+ }
+ 
+ // Exceptions
+--- a/pkg/engine/web/event_scripts.blood
++++ b/pkg/engine/web/event_scripts.blood
+@@ -18,7 +18,7 @@ priv fn mute_errors(h: Host, index: u32) -> bool {
+ priv fn eval_classic_script(mut rt: js.Runtime, source: str, url: str, index: u32) fails { js.Throw } {
+     let unit = rt.units.len().to_u32()
+     let muted = mute_errors(rt.host, index)
+-    if muted { let _ = rt.host.events.muted.insert(unit) }
++    if muted { rt.host.events.muted.insert(unit, true) }
+     defer {
+         if muted && unit == rt.units.len() { let _ = rt.host.events.muted.remove(unit) }
+     }
 --- a/pkg/engine/web/event_target.blood
 +++ b/pkg/engine/web/event_target.blood
+@@ -6,7 +6,7 @@ pub struct Events {
+     priv forwarded: Map<u32, base.NodeId> = Map.new()
+     priv details: Map<u32, bool> = Map.new()
+     priv rejections: Vec<js.Root> = []
+-    priv muted: Set<u32> = Set.new()
++    priv muted: Map<u32, bool> = Map.new()
+     priv reporting: bool = false
+     priv submitting: bool = false
+     priv input: InputState = InputState {}
 @@ -120,6 +120,12 @@ pub fn EventTarget_add_event_listener(mut rt: js.Runtime, this: Ref, name: str,
      } else { l.capture = rt.truthy(options) }
      if callback.is_nullish() { return }
@@ -90,7 +150,7 @@
          if !x.removed && !x.handler && x.callback == callback && x.capture == l.capture && x.name == name { return }
 --- /dev/null
 +++ b/pkg/engine/web/film.blood
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,186 @@
 +/// A page for a window. The page's own thread notes what to draw (`paint.film`) and goes on. Another thread turns that
 +/// into strips, and the window moves those by itself when the wheel turns.
 +namespace web
@@ -234,8 +294,7 @@
 +        let across = s.overflow_x is .Auto | .Scroll && x.scroll_w > x.client_width() + 1.0
 +        if down || across { found.push(b) }
 +    }
-+    let nodes: Vec<u32> = []
-+    for n in h.view.wheel_nodes { nodes.push(n) }
++    let nodes = h.view.wheel_nodes.items()
 +    h.view.frames.for_each { node, _ => nodes.push(node) }
 +    for n in nodes {
 +        let b = if n < h.view.tree.of_node.len() { h.view.tree.of_node[n] } else { layout.NONE }
