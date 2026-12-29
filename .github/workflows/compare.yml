@@ -1,0 +1,45 @@
+name: Compare with Chrome on Windows
+
+# Runs tools/compare.py with the program of an earlier build.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The number of the "Build live page for Windows" run to compare
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [speedometer, sites, typing]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: livepage-windows-x64
+          path: in
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - name: Get Speedometer 3.1
+        run: |
+          git init --quiet speedometer
+          git -C speedometer fetch --quiet --depth 1 https://github.com/WebKit/Speedometer.git 1386415be8fef2f6b6bbdbe1828872471c5d802a
+          git -C speedometer checkout --quiet FETCH_HEAD
+      - name: Compare
+        env:
+          PYTHONUTF8: 1
+        run: |
+          (Get-Item "$env:ProgramFiles\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion
+          (Get-CimInstance Win32_Processor).Name
+          pip install --quiet psutil==7.2.2 adblock==0.6.0 websocket-client==1.9.2
+          python -u tools/compare.py in/livepage.exe speedometer ${{ matrix.what }} 3
