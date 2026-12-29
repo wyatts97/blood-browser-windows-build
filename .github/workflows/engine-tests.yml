@@ -1,13 +1,8 @@
 name: Test the engine with our changes
 
-# The engine's own tests, for the parts that patches/ changes.
+# All the engine's own tests, with our patches and without them, to compare.
 on:
   workflow_dispatch:
-    inputs:
-      unpatched:
-        description: Test the engine as it is, to compare
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -23,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [css, net, print, engine]
+        engine: [patched, original]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,11 +29,10 @@ jobs:
         with:
           path: own
           persist-credentials: false
-      - name: Add the program to the engine's workspace
+      - name: Add our changes
         run: |
-          cp -r own/pagemem pkg/pagemem
           # Our changes to the engine, each explained in its own code.
-          [ "${{ inputs.unpatched }}" = true ] || for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
+          [ "${{ matrix.engine }}" = original ] || for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
           rm -rf own
       - name: Install the build tools
         run: |
@@ -57,5 +51,6 @@ jobs:
       - name: Test
         run: |
           blood pkg fetch
-          blood test ${{ matrix.package }} 2>&1 | tee tests.txt | tail -60
+          set -o pipefail
+          BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching 2>&1 | tee tests.txt | tail -60
           tail -1 tests.txt >> "$GITHUB_STEP_SUMMARY"
