@@ -4,7 +4,7 @@
 /// text starts with its `u32` length. Positions are in CSS pixels, sizes in screen pixels.
 namespace livepage
 
-pub const VERSION: u32 = 2
+pub const VERSION: u32 = 3
 pub const MAX_MESSAGE: u64 = 1_048_576
 
 @derive(Copy, Eq, Show) pub struct BadMessage {}
@@ -37,6 +37,8 @@ pub enum Command {
     Find { text: str, back: bool, again: bool }
     /// Cookies that other tabs got.
     Cookies(Vec<net.Cookie>)
+    /// Gives up a file that `say_file` told of.
+    CancelFile(u64)
 }
 
 pub const SHIFT: u8 = 1
@@ -118,6 +120,7 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
         12 => .Visible(get_u8(b, mut r)? != 0)
         13 => .Tidy(get_u8(b, mut r)?)
         14 => .Find { text: get_text(b, mut r)?, back: get_u8(b, mut r)? != 0, again: get_u8(b, mut r)? != 0 }
+        16 => .CancelFile(get_number(b, mut r, 8)?)
         15 => .Cookies(net.cookies_from_json(get_text(b, mut r)?) catch { _ => fail BadMessage {} })
         _ => fail BadMessage {}
     }
@@ -192,6 +195,19 @@ pub fn say_memory(mut o: std.bytes.Bytes, text: str) { begin(mut o, 6); put_text
 pub fn say_found(mut o: std.bytes.Bytes, found: bool) { begin(mut o, 7); put_flag(mut o, found); finish(mut o) }
 /// Cookies that changed here, as JSON.
 pub fn say_cookies(mut o: std.bytes.Bytes, list: str) { begin(mut o, 8); put_text(mut o, list); finish(mut o) }
+/// A file begins: how large it is or 0, its address, and what the server and the link call it.
+pub fn say_file(mut o: std.bytes.Bytes, id: u64, total: u64, url: str, disposition: str, hint: str) {
+    begin(mut o, 9)
+    o.push_u64_le(id)
+    o.push_u64_le(total)
+    put_text(mut o, short(url))
+    put_text(mut o, short(disposition))
+    put_text(mut o, short(hint))
+    finish(mut o)
+}
+pub fn say_bytes(mut o: std.bytes.Bytes, id: u64, bytes: [u8]) { begin(mut o, 10); o.push_u64_le(id); o.push_bytes(bytes); finish(mut o) }
+/// The file is whole, or failed for this reason.
+pub fn say_ended(mut o: std.bytes.Bytes, id: u64, error: str) { begin(mut o, 11); o.push_u64_le(id); put_text(mut o, short(error)); finish(mut o) }
 pub fn say_copied(mut o: std.bytes.Bytes, text: str) { begin(mut o, 5); put_text(mut o, short(text)); finish(mut o) }
 
 test "commands are read, and cut or padded ones are refused" {
@@ -204,6 +220,7 @@ test "commands are read, and cut or padded ones are refused" {
     assert (try decode(hide)) is .Ok(.Visible(v)) && !v
     let look: Vec<u8> = [14, 1, 0, 0, 0, 97, 0, 1]
     assert (try decode(look)) is .Ok(.Find { text, back: false, again: true }) && text == "a"
+    assert (try decode([16, 2, 1, 0, 0, 0, 0, 0, 0])) is .Ok(.CancelFile(258))
     let size: Vec<u8> = [1, 128, 7, 0, 0, 56, 4, 0, 0, 0, 0, 192, 63, 0]
     assert (try decode(size)) is .Ok(.Resize { width: 1920, height: 1080, dark: false, .. })
     size[1] = 0
@@ -216,7 +233,7 @@ test "random bytes never crash the reader" {
     for _ in 0..20000 {
         let n = rng.below(48)
         let b: Vec<u8> = std.Vec.from_fn(n, { _ => (rng.next() & 255).to_u8() })
-        if n > 0 { b[0] = rng.below(16).to_u8() }
+        if n > 0 { b[0] = rng.below(17).to_u8() }
         for i in 1..n { if rng.below(3) != 0 { b[i] = 0 } }
         let _ = (try decode(b)).is_ok()
     }

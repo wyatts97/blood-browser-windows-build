@@ -1,0 +1,133 @@
+--- a/pkg/engine/web/event_activation.blood
++++ b/pkg/engine/web/event_activation.blood
+@@ -104,7 +104,7 @@
+                     let name = base.own(ha(rt.host.doc, n, "download"))
+                     if !(navigate_turn(mut rt, NavAsk { url: url.clone(), source: n, user: trusted, download: .Some(move name) }) ?? false) { return }
+                 }
+-                if rt.host.tools.on && rt.host.doc.has_attr(n, base.atom.DOWNLOAD) {
++                if (rt.host.tools.on || rt.host.tools.live) && rt.host.doc.has_attr(n, base.atom.DOWNLOAD) {
+                     if rt.host.tools.downloads.len() >= 128 { return }
+                     let snapshot: Option<Vec<u8>> = .None
+                     if url.starts_with("blob:") {
+--- a/pkg/engine/web/inspect.blood
++++ b/pkg/engine/web/inspect.blood
+@@ -62,6 +62,10 @@
+     pub minimized: bool = false
+     /// A person uses this page for as long as they like: a script that takes too long doesn't end the others.
+     pub live: bool = false
++    /// Requests for files that the window saves, what came for them, and whether one of them took the place of a page.
++    pub saving: Vec<u64> = []
++    pub saved: Vec<net.Event> = []
++    pub file_page: bool = false
+     /// Counts what may have changed the cookies, and the answer to `AllCookies(net.WIRE)`.
+     pub cookie_turns: u64 = 0
+     pub jar: Option<Vec<net.Cookie>> = .None
+--- a/pkg/engine/web/loader_events.blood
++++ b/pkg/engine/web/loader_events.blood
+@@ -25,6 +25,11 @@
+     if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
+     let id = event_id(ev)
+     if ev is .Head | .Failed { h.tools.cookie_turns += 1 }
++    if h.tools.saving.contains(id) {
++        if ev is .Done | .Failed { h.tools.saving.retain({ x => x != id }) }
++        h.tools.saved.push(move ev)
++        return
++    }
+     if id == net.WIRE.raw {
+         if ev is .CookieList { cookies, .. } { h.tools.jar = .Some(cookies.clone()); return }
+         if move ev is .WsMessage { bytes, .. } { h.tools.wire.push(move bytes) }
+@@ -157,6 +162,15 @@
+         refuse_frame(mut h, id, head.url, "Failed to load '${head.url}' as a plugin: the server answered ${head.status.to_u32()}.")
+         return
+     }
++    if h.tools.live && a_file(h, head, kind) {
++        // The bytes go to the window as they come, and there is no page.
++        let _ = finish_load(mut h, id)
++        h.tools.saving.push(id)
++        h.tools.saved.push(.Head { id: net.ReqId { raw: id }, head: head.clone() })
++        if h.view.parent == NO_SLOT { h.tools.file_page = true }
++        fail_document(mut h, .Unsupported, "This is a file, so it was downloaded and not shown.")
++        return
++    }
+     csp_document(mut h, head)
+     key_cluster(mut h, head)
+     if h.at == 0 { h.clock.mark("first byte") }
+@@ -194,6 +208,13 @@
+     take_type(mut h, kind, charset)
+ }
+ 
++/// Whether an answer is for saving: its server says so, or it is of a kind no page can show.
++priv fn a_file(h: Host, head: net.Head, kind: str) -> bool {
++    if head.status >= 400 { return false }
++    if lower(header(head, "content-disposition")).trim().starts_with("attachment") { return true }
++    h.view.parent == NO_SLOT && !kind.is_empty() && shape_of(kind).is_none()
++}
++
+ /// The address keeps the fragment it was asked with: responses never carry one.
+ priv fn with_fragment(url: str, asked: str) -> str {
+     let out = base.own(url)
+--- a/pkg/netio/exchange.blood
++++ b/pkg/netio/exchange.blood
+@@ -9,6 +9,17 @@
+     989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697,
+ ]
+ 
++/// A file on its way to disk has no use for the limit on what a page holds in memory.
++priv const FILE_LIMIT: u64 = 1099511627776
++priv fn body_limit(io: Io, ji: u64) -> u64 { if io.jobs[ji].most != 0 { io.jobs[ji].most } else { io.config.max_body } }
++
++/// Whether an answer goes on piece by piece and isn't a page: one asked for as a file, or in place of a page.
++priv fn a_stream_to_save(req: net.Request, headers: Vec<net.Header>) -> bool {
++    if !req.stream || !(req.dest is .Document | .Frame | .Other) { return false }
++    let kind = header_get(headers, "content-type") ?? ""
++    req.dest is .Other || !(kind == "" || kind.starts_with("text/") || kind.contains("html") || kind.contains("xml"))
++}
++
+ pub fn Io.refuse(io: Io, id: net.ReqId, kind: net.ErrorKind, why: str) {
+     io.emit(.Failed { id, kind, message: net.own(why) })
+ }
+@@ -383,11 +394,12 @@
+         if cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) { io.job_fail(j, .Cors, why); return false }
+     }
+     io.jobs[ji].keep = []
++    if a_stream_to_save(io.jobs[ji].req, headers) { io.jobs[ji].most = FILE_LIMIT }
+     if status != 204 && status != 304 && io.jobs[ji].method != "HEAD" && header_get(headers, "content-length") is .Some(n) {
+-        if (std.num.parse_u64(n) ?? 0) > io.config.max_body { io.job_fail(j, .TooLarge, "the answer is larger than allowed ($n bytes)"); return false }
++        if (std.num.parse_u64(n) ?? 0) > body_limit(io, ji) { io.job_fail(j, .TooLarge, "the answer is larger than allowed ($n bytes)"); return false }
+     }
+     if status != 204 && status != 304 && io.jobs[ji].method != "HEAD" && has_header(headers, "content-encoding") {
+-        if move Decoding.from_header(header_all(headers, "content-encoding"), io.config.max_body) is .Some(d) { io.jobs[ji].decoding.push(move d) }
++        if move Decoding.from_header(header_all(headers, "content-encoding"), body_limit(io, ji)) is .Some(d) { io.jobs[ji].decoding.push(move d) }
+     }
+     io.jobs[ji].status = status
+     io.jobs[ji].phase = .Body
+@@ -452,7 +464,8 @@
+     if io.jobs[ji].hollow { return }
+     io.jobs[ji].encoded = io.jobs[ji].encoded.saturating_add(bytes.len())
+     if io.jobs[ji].decoding.is_empty() {
+-        if bytes.len() > io.config.max_body || io.jobs[ji].total > io.config.max_body - bytes.len() { io.job_fail(j, .TooLarge, "the answer is larger than allowed"); return }
++        let most = body_limit(io, ji)
++        if bytes.len() > most || io.jobs[ji].total > most - bytes.len() { io.job_fail(j, .TooLarge, "the answer is larger than allowed"); return }
+         io.jobs[ji].total += bytes.len()
+         io.cache_body(ji, bytes)
+         if io.jobs[ji].req.stream {
+@@ -474,7 +487,7 @@
+     if out.is_empty() { return true }
+     let ji = j.to_u64()
+     io.jobs[ji].total += out.len()
+-    if io.jobs[ji].total > io.config.max_body { io.job_fail(j, .TooLarge, "the answer is larger than allowed"); return false }
++    if io.jobs[ji].total > body_limit(io, ji) { io.job_fail(j, .TooLarge, "the answer is larger than allowed"); return false }
+     io.cache_body(ji, out)
+     if io.jobs[ji].req.stream { io.emit(.Data { id: io.jobs[ji].id, bytes: move out }) }
+     else if io.jobs[ji].body.is_empty() { io.jobs[ji].body = move out }
+--- a/pkg/netio/io.blood
++++ b/pkg/netio/io.blood
+@@ -50,6 +50,8 @@
+     issuer: bool = false
+     /// Opaque response blocking applies, but the page asked with `fetch`: it gets the answer without its body.
+     hollow: bool = false
++    /// The largest body it takes, 0 for `Config.max_body`. See `body_limit`.
++    most: u64 = 0
+     status: u16 = 0
+     decoding: Vec<Decoding> = []
+     body: Vec<u8> = []

@@ -21,6 +21,8 @@ const TURN_MS: u64 = 30_000
 /// Changed cookies go to the window this often at most, and this many in one message.
 const COOKIES: u64 = 200 * MILLISECOND
 const COOKIE_PART: u64 = 40
+/// The most of a file that goes into one message.
+const FILE_PART: u64 = 524_288
 /// A page is tidied this long after it loaded or was hidden, and a hidden one again now and then.
 const TIDY_SOON: u64 = 2000 * MILLISECOND
 const TIDY_AGAIN: u64 = 30_000 * MILLISECOND
@@ -62,6 +64,8 @@ struct Live {
     failure: str = ""
     /// The cookies the window knows of, by what makes each one itself. See `share_cookies`.
     known: std.Map<str, str> = std.Map.new()
+    /// Files that a link asked for and that no answer came for yet: the request, the address and the link's name for it.
+    asked: Vec<(u64, str, str)> = []
     cookie_turns: u64 = 0
     /// When to look for changed cookies again.
     cookies_at: u64 = 0
@@ -122,6 +126,7 @@ fn serve(move io: net.Handle, move live: Live) needs { std.sys.Stdio, std.tasks.
             if l.quit { break }
             stay(mut p)
             open_windows(mut l, mut p)
+            files(mut l, mut p)
             p.host.enter(p.top)
             let next = show(mut l, mut p)
             report(mut l, mut p)
@@ -214,6 +219,80 @@ fn find(mut l: Live, mut p: web.Page, text: str, back: bool, again: bool) needs 
     if found { p.execute("${selected}.focusNode.parentElement.scrollIntoView({block:'center',inline:'nearest'})") catch { _ => {} } }
     say_found(mut l.out, found)
     send(l)
+}
+
+/// Passes files on to the window: what links with `download` ask for, and answers that are no pages.
+fn files(mut l: Live, mut p: web.Page) needs { std.sys.Stdio } {
+    let links = std.mem.take(mut p.host.tools.downloads)
+    for link in move links {
+        let (url, name, made) = move link
+        if made is .Some(bytes) {
+            // The page made it itself.
+            let id = p.host.io.fresh_id()
+            say_file(mut l.out, id.raw, bytes.len(), url, "", name)
+            send(l)
+            pass_on(mut l, id.raw, bytes)
+            say_ended(mut l.out, id.raw, "")
+            send(l)
+            continue
+        }
+        let id = p.host.io.start(net.Request { url: url.clone(), dest: .Other, stream: true, referrer: p.host.doc.url.clone() })
+        p.host.tools.saving.push(id.raw)
+        l.asked.push((id.raw, move url, move name))
+    }
+    let events = std.mem.take(mut p.host.tools.saved)
+    for event in move events {
+        match move event {
+            .Head { id, head } => {
+                let name = ""
+                if l.asked.find_index({ a => a.0 == id.raw }) is .Some(i) { name = l.asked[i].2.clone(); let _ = try l.asked.remove(i) }
+                // What comes packed is larger than the server says.
+                let packed = web.header(head, "content-encoding") != ""
+                let total = if packed { 0 } else { std.num.parse_u64(web.header(head, "content-length")) ?? 0 }
+                say_file(mut l.out, id.raw, total, head.url, web.header(head, "content-disposition"), name)
+                send(l)
+                if head.status >= 400 {
+                    p.host.tools.saving.retain({ x => x != id.raw })
+                    p.host.io.cancel(id)
+                    say_ended(mut l.out, id.raw, "the server answered ${head.status}")
+                    send(l)
+                }
+            }
+            .Data { id, bytes } => pass_on(mut l, id.raw, bytes)
+            .Done { id, bytes } => {
+                pass_on(mut l, id.raw, bytes)
+                say_ended(mut l.out, id.raw, "")
+                send(l)
+            }
+            .Failed { id, message, .. } => {
+                if l.asked.find_index({ a => a.0 == id.raw }) is .Some(i) {
+                    say_file(mut l.out, id.raw, 0, l.asked[i].1, "", l.asked[i].2)
+                    send(l)
+                    let _ = try l.asked.remove(i)
+                }
+                say_ended(mut l.out, id.raw, message)
+                send(l)
+            }
+            _ => {}
+        }
+    }
+    if p.host.tools.file_page {
+        p.host.tools.file_page = false
+        p.host.enter(p.top)
+        // Where the link was. Without such a page, the reason stands in its place.
+        let (_steps, at) = p.host.page_history(0)
+        if at > 0 { p.host.travel(0, -1); p.make_journeys() }
+    }
+}
+
+fn pass_on(mut l: Live, id: u64, bytes: [u8]) needs { std.sys.Stdio } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + FILE_PART, bytes.len())
+        say_bytes(mut l.out, id, bytes[at..end])
+        send(l)
+        at = end
+    }
 }
 
 fn cookie_key(c: net.Cookie) -> str {
@@ -355,6 +434,10 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
         .Stop => p.stop()
         .Find { text, back, again } => find(mut l, mut p, text, back, again)
         .Cookies(list) => learn_cookies(mut l, mut p, move list)
+        .CancelFile(id) => {
+            p.host.tools.saving.retain({ x => x != id })
+            p.host.io.cancel(net.ReqId { raw: id })
+        }
         .Mouse { kind, x, y, button, buttons, count, mods, dx, dy } => {
             let q = web.Pointer {
                 at: base.Point { x, y }, button: button.to_i16(), buttons: buttons.to_u16(), count: count.to_i32()
