@@ -64,7 +64,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if args.len() != 2 { std.sys.Stdio.eprintln("usage: livepage MEMORY BYTES"); return 2 }
         let bytes = std.num.parse_u64(args[1]) ?? 0
         let memory = provide { std.mem.Arena } {
-            let handle = Native.open_mapping(MAP_WRITE, 0, std.ffi.CStr.from_str(args[0]))
+            let name = std.ffi.CStr.from_str(args[0]) catch { _ => return 2 }
+            let handle = Native.open_mapping(MAP_WRITE, 0, name)
             if handle == 0 { 0 } else { Native.map_view(handle, MAP_WRITE, 0, 0, bytes) }
         }
         if memory == 0 || bytes == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
@@ -179,7 +180,7 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio } {
         .Shown(slot) => { l.showing = .Some(slot); l.waiting = false }
         .Copy => {
             let text = p.evaluate("String(getSelection())") catch { _ => "\"\"" }
-            let plain = if std.json.Value.parse(text) is .Some(v) { v.as_str() ?? "" } else { "" }
+            let plain = if (try std.json.Value.parse(text)) is .Ok(v) { v.as_str() ?? "" } else { "" }
             say_copied(mut l.out, plain)
             send(l)
         }
@@ -274,7 +275,7 @@ fn hover(mut l: Live, mut p: web.Page, doc: u32, node: base.NodeId) needs { std.
     }
     let n = node
     while n.is_some() {
-        if p.host.doc.attr(n, base.atom.HREF) is .Some(href) && p.host.doc.name(n) == "a" {
+        if p.host.doc.attr(n, base.atom.HREF) is .Some(href) && p.host.doc.atoms.text(p.host.doc.at(n).name) == "a" {
             link = if (try std.url.resolve(p.host.doc.url, href)) is .Ok(u) { u.href() } else { "" }
             break
         }

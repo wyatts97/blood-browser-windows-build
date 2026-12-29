@@ -133,7 +133,7 @@ fn short(s: str) -> str {
     if s.len() <= 65536 { return s.clone() }
     let end: u64 = 65536
     while !s.is_char_boundary(end) { end -= 1 }
-    s[..end].to_owned()
+    s[..end]
 }
 
 fn finish(mut o: std.bytes.Bytes) {
