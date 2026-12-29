@@ -39,8 +39,6 @@ struct Stage {
     epoch: u32 = 1
     /// The first row in the window.
     top: i32 = 0
-    /// Memory for strips, to use again.
-    spare: Vec<Vec<u8>> = []
     /// Whether the page moved itself, which the window hasn't been told yet.
     jump: bool = false
     /// Something other than the strips is to be told: the place, or how much there is.
@@ -125,7 +123,8 @@ fn Stage.take(mut s: Stage, move o: web.Order) {
             if list.len() < 2 || (list[0].to_u32() | (list[1].to_u32() << 16)) != s.epoch { return }
             for i in 2..list.len() { if !s.free.contains(list[i]) { s.free.push(list[i]) } }
         }
-        _ => {}
+        .Renew => { let w = s.w; let h = s.h; s.resize(w, h); s.news = true }
+        .Quit => {}
     }
 }
 
@@ -135,7 +134,6 @@ fn Stage.resize(mut s: Stage, w: u32, h: u32) {
     s.epoch += 1
     s.held = std.Map.new()
     s.free.clear()
-    s.spare.clear()
     let one = w.to_u64() * web.STRIP.to_u64() * PIXEL
     if one == 0 { return }
     let n = std.num.min(s.bytes / one, 96)
@@ -162,7 +160,7 @@ fn Stage.learn(mut s: Stage, panes: bool) {
             if panes && (i == 0 || r.panes.is_empty()) { continue }
             let from = if r.fixed { 0 } else { a.from }
             let to = if r.fixed { s.h.to_i32() } else { a.to }
-            let k = from.div_euclid(web.STRIP)
+            let k = from / web.STRIP
             while k * web.STRIP < to {
                 let spot = Spot { part: i, row: k }
                 found.push((spot.key(), s.mark(a, spot)))
@@ -182,7 +180,7 @@ fn Stage.wanted(s: Stage, more: i32) -> Vec<Job> {
         let r: view paint.Reel = a.film.parts[i]
         let from = if r.fixed { 0 } else { std.num.max(s.top - more, a.from) }
         let to = if r.fixed { s.h.to_i32() } else { std.num.min(s.top + s.h.to_i32() + more, a.to) }
-        let k = from.div_euclid(web.STRIP)
+        let k = from / web.STRIP
         while k * web.STRIP < to {
             let spot = Spot { part: i, row: k }
             let mark = s.marks.lookup(spot.key()) ?? 0
@@ -223,8 +221,10 @@ fn Stage.few(s: Stage, all: Vec<Job>) -> Vec<Job> {
     let n = std.num.min(std.num.min(PAINTERS, spare - reserve), all.len())
     let list = all.clone()
     let middle = s.top + s.h.to_i32() / 2
-    let far = { j: Job => let y = j.spot.row * web.STRIP + web.STRIP / 2; if y > middle { y - middle } else { middle - y } }
-    list.sort_by_key { j => far(j) }
+    list.sort_by_key { j => {
+        let y = j.spot.row * web.STRIP + web.STRIP / 2 - middle
+        if y < 0 { 0 - y } else { y }
+    } }
     list.truncate(n)
     list
 }
@@ -239,14 +239,8 @@ fn Stage.paint(mut s: Stage, jobs: Vec<Job>, out: std.sync.Sink<Vec<u8>>) -> boo
     if !real.is_empty() {
         s.decode_for(real)
         let n = std.num.min(std.num.min(std.tasks.Tasks.width(), PAINTERS), real.len())
-        while s.spare.len() < n { s.spare.push([]) }
-        let pads = std.mem.take(mut s.spare)
         let one = s.w.to_u64() * web.STRIP.to_u64() * PIXEL
-        let act = std.mem.replace(mut s.act, .None)
-        if act is .Some(a) {
-            s.spare = share_out(a, s.stock, s.top, s.memory, one, real, move pads, 0, n)
-        }
-        s.act = move act
+        if s.act is .Some(a) { share_out(a, s.stock, s.top, s.memory, one, real, 0, n) }
     }
     if jobs.is_empty() && !s.news { return true }
     for j in jobs { s.held.insert(j.spot.key(), j.mark) }
@@ -257,28 +251,20 @@ fn Stage.paint(mut s: Stage, jobs: Vec<Job>, out: std.sync.Sink<Vec<u8>>) -> boo
     true
 }
 
-/// Every `n`th strip is one painter's, who hands back the memory it drew in.
-fn share_out(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: u64, one: u64, jobs: Vec<Job>, move pads: Vec<Vec<u8>>, k: u64, n: u64)
-    -> Vec<Vec<u8>> needs { std.tasks.Tasks, Native } {
-    let mine = pads.try_pop() ?? []
-    if k + 1 >= n {
-        let used = paint_some(a, stock, top, memory, one, jobs, move mine, k, n)
-        pads.push(move used)
-        return pads
-    }
-    let back: Vec<Vec<u8>> = []
+/// Every `n`th strip is one painter's.
+fn share_out(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: u64, one: u64, jobs: Vec<Job>, k: u64, n: u64)
+    needs { std.tasks.Tasks, Native } {
+    if k + 1 >= n { paint_some(a, stock, top, memory, one, jobs, k, n); return }
     scope(max_concurrency=2) {
-        let other = fork { paint_some(a, stock, top, memory, one, jobs, move mine, k, n) }
-        back = share_out(a, stock, top, memory, one, jobs, move pads, k + 1, n)
-        back.push(std.tasks.Task.join_ok(move other))
+        let other = fork { paint_some(a, stock, top, memory, one, jobs, k, n) }
+        share_out(a, stock, top, memory, one, jobs, k + 1, n)
+        std.tasks.Task.join_ok(move other)
     }
-    back
 }
 
-fn paint_some(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: u64, one: u64, jobs: Vec<Job>, move pad: Vec<u8>, k: u64, n: u64)
-    -> Vec<u8> needs { Native } {
+fn paint_some(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: u64, one: u64, jobs: Vec<Job>, k: u64, n: u64) needs { Native } {
     let i = k
-    let px = move pad
+    let px: Vec<u8> = []
     while i < jobs.len() {
         let j = jobs[i]
         let y0 = j.spot.row * web.STRIP
@@ -292,12 +278,11 @@ fn paint_some(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, memory: 
         px = move b.px
         i += n
     }
-    px
 }
 
 fn surface(w: u32, h: u32, move px: Vec<u8>) -> raster.Canvas {
     let need = w.to_u64() * h.to_u64() * PIXEL
-    if px.len() != need { px = Vec.filled(need, 0) } else { px.fill(0) }
+    if px.len() != need { px = Vec.filled(need, 0) } else { for b in mut px { b = 0 } }
     let c = raster.Canvas.over(raster.Bitmap { w, h, px: move px })
     c.bound_work()
     c

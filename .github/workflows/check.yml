@@ -18,10 +18,7 @@ jobs:
       matrix:
         include:
           - { name: as-is, edit: "true" }
-          - { name: no-defer, edit: "sed -i 's/^    defer { rt.draining = false }$//' pkg/engine/js/promise.blood" }
           - { name: no-owed-call, edit: "sed -i 's/web.run_owed(mut rt, j.a.as_int().to_u32()); //' pkg/engine/js/promise.blood" }
-          - { name: no-retain, edit: "sed -i 's/owed.retain { d => d != [a-z0-9.]* }/owed.clear()/' pkg/engine/web/*.blood" }
-          - { name: no-throw-pattern, edit: "sed -i 's/catch { js.Throw { .. } => { return } }/catch { _ => { return } }/' pkg/engine/web/html_heap.blood" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

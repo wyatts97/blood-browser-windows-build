@@ -57,7 +57,15 @@
              p.host.canvases.pictures.insert(k,at)
 --- a/pkg/engine/web/canvas_images.blood
 +++ b/pkg/engine/web/canvas_images.blood
-@@ -168,6 +168,7 @@ pub fn ImageBitmapRenderingContext_transfer_from_image_bitmap(mut rt: js.Runtime
+@@ -98,6 +98,7 @@ pub fn CanvasPattern_set_transform(mut rt: js.Runtime, this: Handle, init: DOMMa
+ }
+ 
+ priv fn cv_pattern(mut c: Drawing, pat: CanvasPattern, path: raster.Path, rule: raster.FillRule, stroke: bool, strikes: Option<view CvStrikes>) {
++    c.edits += 1
+     let q = cv_sample(c.state)
+     let alpha = c.state.alpha.to_f32()
+     let n = cv_passes(c.state)
+@@ -168,6 +169,7 @@ pub fn ImageBitmapRenderingContext_transfer_from_image_bitmap(mut rt: js.Runtime
      let b = std.mem.replace(mut rt.host.slots.image_bitmap.at[bitmap.ix], ImageBitmap {})
      rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.settings.color_space = b.space
      rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.tainted = b.tainted
@@ -82,7 +90,7 @@
          if !x.removed && !x.handler && x.callback == callback && x.capture == l.capture && x.name == name { return }
 --- /dev/null
 +++ b/pkg/engine/web/film.blood
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,186 @@
 +/// A page for a window. The page's own thread notes what to draw (`paint.film`) and goes on. Another thread turns that
 +/// into strips, and the window moves those by itself when the wheel turns.
 +namespace web
@@ -94,6 +102,8 @@
 +    Roll(i32)
 +    /// The window has copied the pixels in these places.
 +    Taken(Vec<u16>)
++    /// The window has none of the strips any more.
++    Renew
 +    Quit
 +}
 +
@@ -133,7 +143,7 @@
 +    for round in 0..4 {
 +        tree_in_order(mut h)
 +        let films = film_frames(mut h, clip)
-+        h.map_pictures()
++        map_pictures(mut h)
 +        paint_selection(mut h)
 +        let out = paint.film(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures,
 +            screen_paint(clip, h.o.scale, backdrop, false), move films, shown)
@@ -224,9 +234,12 @@
 +        let across = s.overflow_x is .Auto | .Scroll && x.scroll_w > x.client_width() + 1.0
 +        if down || across { found.push(b) }
 +    }
-+    let boxed = { node: u32 => if node < h.view.tree.of_node.len() { h.view.tree.of_node[node] } else { layout.NONE } }
-+    h.view.frames.for_each { node, _ => { let b = boxed(node); if b != layout.NONE { found.push(b) } } }
-+    for n in h.view.wheel_nodes { let b = boxed(n); if b != layout.NONE { found.push(b) } }
++    let nodes = h.view.wheel_nodes.clone()
++    h.view.frames.for_each { node, _ => nodes.push(node) }
++    for n in nodes {
++        let b = if n < h.view.tree.of_node.len() { h.view.tree.of_node[n] } else { layout.NONE }
++        if b != layout.NONE { found.push(b) }
++    }
 +    for b in found {
 +        let r = rect_of_box(h, b)
 +        if r.is_empty() { continue }
@@ -458,11 +471,11 @@
  pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
      tree_in_order(mut h)
      paint_frames(mut h, clip)
-+    h.map_pictures()
++    map_pictures(mut h)
 +}
 +
 +/// Say which picture each element of the current document shows.
-+priv fn Host.map_pictures(mut h: Host) {
++priv fn map_pictures(mut h: Host) {
      h.paint_cache.scene_for(h.at, h.view.style_pass)
      h.clock.start()
      h.pictures.by_node.clear()

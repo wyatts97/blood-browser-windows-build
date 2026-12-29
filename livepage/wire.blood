@@ -48,6 +48,7 @@ pub enum Command {
 /// For the thread that draws, which gets them from the reader: `Taken` is the window's strips' `epoch`, then places.
 const TAKEN: u8 = 19
 const ROLLED: u8 = 20
+const RENEW: u8 = 21
 
 pub const SHIFT: u8 = 1
 pub const CTRL: u8 = 2

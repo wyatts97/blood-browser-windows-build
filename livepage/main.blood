@@ -201,6 +201,7 @@ fn read_commands(events: std.sync.Sink<net.Event>, drawing: std.sync.Sink<web.Or
             let _ = drawing.send(.Taken(move list))
             continue
         }
+        if !last && bytes[0] == RENEW { let _ = drawing.send(.Renew); continue }
         // The strips that come into view are drawn at once, whatever the page is doing.
         if bytes.len() == 17 && bytes[0] == ROLLED { let _ = drawing.send(.Roll(std.bytes.load_u32_le(bytes, 1).to_i32())) }
         let _ = events.send(.WsMessage { id: net.WIRE, text: false, bytes: move bytes })
