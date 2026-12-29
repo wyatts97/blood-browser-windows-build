@@ -1,0 +1,147 @@
+--- a/pkg/engine/js/call.blood
++++ b/pkg/engine/js/call.blood
+@@ -189,6 +189,7 @@
+         rt.weighed = made
+         weigh(mut rt)?
+     }
++    if rt.unweighed & 15 == 0 && rt.host.tools.glass.read.is_some() { web.glimpse(mut rt.host) }
+     rt.unweighed -= 1
+ }
+ 
+--- a/pkg/engine/web/glimpse.blood
++++ b/pkg/engine/web/glimpse.blood
+@@ -0,0 +1,112 @@
++/// Scrolling goes on while a script runs. The page is as it was last laid out until the script changes it,
++/// so the interpreter stops now and then to paint it where the wheel would have it by now. Scripts don't
++/// notice: the page only scrolls, with its events, when its turn comes.
++namespace web
++
++/// What a window's message means for the picture.
++pub enum Glance { Other, Roll { x: f32, y: f32 }, To(f32), Shown(u8) }
++
++pub struct Glass {
++    /// Reads a message from the window. None when no window shows this page.
++    pub read: Option<fn([u8]) -> Glance> = .None
++    pub top: u32 = 0
++    /// Bytes for one picture.
++    pub room: u64 = 0
++    /// The picture the window shows, and whether it hasn't taken the next one yet.
++    pub showing: Option<u8> = .None
++    pub waiting: bool = false
++    /// The last turn of the wheel moved the page itself, not something in it.
++    pub rolls: bool = true
++    /// Where the page was last painted while a script ran.
++    pub at: Option<f32> = .None
++    priv due: u64 = 0
++}
++
++/// Starts a picture among the messages to the window: this in place of a length, then the slot, width, height,
++/// microseconds, how far the page is scrolled and how long it is, and the pixels.
++pub const PICTURE: u32 = 0xFFFF_FFFF
++
++pub fn Glass.free_slot(g: Glass) -> u8 { if g.showing is .Some(0) { 1 } else { 0 } }
++
++/// How far the current document is scrolled, and how long it is.
++pub fn Host.place(h: Host) -> (f32, f32) {
++    let (all, _) = size_of(h, .Viewport)
++    (h.view.scroll.y, all.h)
++}
++
++pub fn glimpse(mut h: Host) {
++    let started = std.perf.now_ns()
++    if started < h.tools.glass.due { return }
++    h.tools.glass.due = started + 4_000_000
++    let read = h.tools.glass.read ?? return
++    for _ in 0..64 {
++        let .Some(e) = move h.io.next(0) else { break }
++        h.backlog.push(move e)
++    }
++    // Pictures the window has taken count at once. The rest waits for its turn.
++    let rolls: Vec<Glance> = []
++    let i: u64 = 0
++    while i < h.tools.wire.len() {
++        match read(h.tools.wire[i]) {
++            .Shown(slot) => { taken(mut h, slot); let _ = try h.tools.wire.remove(i); continue }
++            .Other => {}
++            g => rolls.push(g)
++        }
++        i += 1
++    }
++    i = 0
++    while i < h.backlog.len() {
++        let g: Glance = if h.backlog[i] is .WsMessage { id, bytes, .. } && id == net.WIRE { read(bytes) } else { .Other }
++        match g {
++            .Shown(slot) => { taken(mut h, slot); let _ = try h.backlog.remove(i); continue }
++            .Other => {}
++            g => rolls.push(g)
++        }
++        i += 1
++    }
++    if rolls.is_empty() || h.tools.glass.waiting || !h.tools.glass.rolls { return }
++    let back = h.at
++    h.enter(h.tools.glass.top)
++    paint_ahead(mut h, rolls, started)
++    h.enter(back)
++}
++
++priv fn taken(mut h: Host, slot: u8) {
++    h.tools.glass.showing = .Some(slot)
++    h.tools.glass.waiting = false
++}
++
++priv fn paint_ahead(mut h: Host, rolls: [Glance], started: u64) {
++    // A page that has changed would need a new layout, in the middle of the change.
++    if h.view.layout_dirty || !h.view.styled || h.view.sheets_dirty || h.view.phase is .Requested { return }
++    if h.view.styles.version != h.doc.version || h.view.tree.version != h.doc.version { return }
++    let old = h.view.scroll
++    let to = old
++    for g in rolls {
++        to = match g {
++            .Roll { x, y } => within_range(h, .Viewport, base.Point { x: to.x + x, y: to.y + y })
++            .To(y) => within_range(h, .Viewport, base.Point { x: to.x, y })
++            _ => to
++        }
++    }
++    if to.y == (h.tools.glass.at ?? old.y) && to.x == old.x { return }
++    let (size, _) = h.shown_size()
++    h.view.scroll = to
++    h.view.tree.repin(to)
++    let (top, length) = h.place()
++    let raster.Bitmap { w, h: rows, px } = h.paint(base.Rect { x: to.x, y: to.y, w: size.w, h: size.h }, base.WHITE)
++    h.view.scroll = old
++    h.view.tree.repin(old)
++    let ended = std.perf.now_ns()
++    // The script gets at least half of the time.
++    h.tools.glass.due = ended + std.num.max(ended - started, 8_000_000)
++    if px.is_empty() || px.len() > h.tools.glass.room { return }
++    h.tools.glass.at = .Some(to.y)
++    h.tools.glass.waiting = true
++    let out = std.bytes.Bytes.new()
++    out.push_u32_le(PICTURE)
++    out.push_byte(h.tools.glass.free_slot())
++    for n in [w, rows, ((ended - started) / 1000).to_u32(), top.to_bits(), length.to_bits()] { out.push_u32_le(n) }
++    out.push_bytes(px)
++    h.io.tell(out.view_of().to_vec())
++}
+--- a/pkg/engine/web/inspect.blood
++++ b/pkg/engine/web/inspect.blood
+@@ -49,6 +49,7 @@
+ pub struct ToolDrag { pub doc: u32, pub items: Vec<(str, str)>, pub mask: u32 }
+ 
+ pub linear struct Tools {
++    pub glass: Glass = Glass {}
+     pub bypass_service: bool = false
+     /// Documents from now on have no Content Security Policy.
+     pub no_policies: bool = false
+--- a/pkg/net/judge.blood
++++ b/pkg/net/judge.blood
+@@ -10,6 +10,9 @@
+     if move (std.mem.replace(mut h.judge, .Some(move out))) is .Some(old) { old.release() }
+ }
+ 
++/// Another message for whoever is asked.
++pub fn Handle.tell(h: Handle, move message: Vec<u8>) { if h.judge is .Some(out) { let _ = out.send(move message) } }
++
+ /// Send a request, or ask about it first.
+ priv fn ask_or_send(mut h: Handle, id: ReqId, move req: Request) {
+     if h.judge is .Some(out) && is_judged(req) {

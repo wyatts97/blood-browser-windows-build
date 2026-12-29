@@ -4,7 +4,7 @@
 /// text starts with its `u32` length. Positions are in CSS pixels, sizes in screen pixels.
 namespace livepage
 
-pub const VERSION: u32 = 4
+pub const VERSION: u32 = 5
 pub const MAX_MESSAGE: u64 = 1_048_576
 
 @derive(Copy, Eq, Show) pub struct BadMessage {}
@@ -39,6 +39,8 @@ pub enum Command {
     Cookies(Vec<net.Cookie>)
     /// Gives up a file that `say_file` told of.
     CancelFile(u64)
+    /// Puts this many CSS pixels above the window: the scrollbar was moved.
+    ScrollTo(f32)
 }
 
 pub const SHIFT: u8 = 1
@@ -121,6 +123,7 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
         13 => .Tidy(get_u8(b, mut r)?)
         14 => .Find { text: get_text(b, mut r)?, back: get_u8(b, mut r)? != 0, again: get_u8(b, mut r)? != 0 }
         16 => .CancelFile(get_number(b, mut r, 8)?)
+        18 => .ScrollTo(get_f32(b, mut r)?)
         15 => .Cookies(net.cookies_from_json(get_text(b, mut r)?) catch { _ => fail BadMessage {} })
         _ => fail BadMessage {}
     }
@@ -162,13 +165,27 @@ fn finish(mut o: std.bytes.Bytes) {
 fn begin(mut o: std.bytes.Bytes, kind: u8) { o.clear(); o.push_u32_le(0); o.push_byte(kind) }
 
 pub fn say_hello(mut o: std.bytes.Bytes) { begin(mut o, 0); o.push_u32_le(VERSION); finish(mut o) }
+/// What a command means for the picture, for the engine to look at while a script runs.
+pub fn glance(b: [u8]) -> web.Glance {
+    if b.is_empty() || !(b[0] is 6 | 9 | 18) { return .Other }
+    match decode(b) catch { _ => return .Other } {
+        .Mouse { kind: .Wheel, dx, dy, .. } => .Roll { x: dx, y: dy }
+        .ScrollTo(y) => .To(y)
+        .Shown(slot) => .Shown(slot)
+        _ => .Other
+    }
+}
+
 /// A finished picture in `slot`, and how long it took to paint.
-pub fn say_frame(mut o: std.bytes.Bytes, slot: u8, width: u32, height: u32, microseconds: u32) {
+/// `top`: how far the page is scrolled, and `length` how long it is, in CSS pixels.
+pub fn say_frame(mut o: std.bytes.Bytes, slot: u8, width: u32, height: u32, microseconds: u32, top: f32, length: f32) {
     begin(mut o, 1)
     o.push_byte(slot)
     o.push_u32_le(width)
     o.push_u32_le(height)
     o.push_u32_le(microseconds)
+    o.push_u32_le(top.to_bits())
+    o.push_u32_le(length.to_bits())
     finish(mut o)
 }
 pub fn say_status(mut o: std.bytes.Bytes, s: Status) {

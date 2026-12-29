@@ -54,9 +54,8 @@ linear struct Live {
     memory: u64
     room: u64
     out: std.bytes.Bytes = std.bytes.Bytes.new()
-    /// The slot the window shows, and the one it hasn't taken yet.
-    showing: Option<u8> = .None
-    waiting: bool = false
+    /// The person scrolls, so paint as often as possible.
+    rolling: bool = false
     /// What the last picture was painted from, its hash, and when.
     marks: u64 = 0
     hash: u64 = 0
@@ -108,11 +107,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 fn send(l: Live) { let _ = l.tx.send(l.out.view_of().to_vec()) }
 
-/// Writes messages until an empty one. Without a window to read them, they are dropped.
-fn write_messages(all: std.sync.Channel<Vec<u8>>) needs { std.sys.Stdio } {
+/// Writes messages until an empty one. Without a window to read them, they are dropped. Pictures that the
+/// engine painted while a script ran come this way too, see `glimpse.blood`.
+fn write_messages(all: std.sync.Channel<Vec<u8>>, memory: u64, room: u64) needs { std.sys.Stdio, Native } {
+    let frame = std.bytes.Bytes.new()
     loop {
         let bytes = all.recv() catch { _ => return }
         if bytes.is_empty() { return }
+        if bytes.len() > 25 && std.bytes.load_u32_le(bytes, 0) == web.PICTURE {
+            if bytes.len() - 25 > room || bytes[4] > 1 { continue }
+            let _ = Native.copy(memory + bytes[4].to_u64() * room, bytes[25..])
+            let n = { at: u64 => std.bytes.load_u32_le(bytes, at) }
+            say_frame(mut frame, bytes[4], n(5), n(9), n(13), f32.from_bits(n(17)), f32.from_bits(n(21)))
+            std.sys.Stdio.write_out(frame.view_of().to_vec()) catch { _ => {} }
+            frame.clear()
+            continue
+        }
         std.sys.Stdio.write_out(bytes) catch { _ => {} }
     }
 }
@@ -123,14 +133,23 @@ fn serve(move io: net.Handle, memory: u64, room: u64) needs { std.sys.Stdio, std
     let events = io.rx.sink()
     io.ask(messages.sink())
     scope {
-        let writing = fork { write_messages(messages) }
+        let writing = fork { write_messages(messages, memory, room) }
         let reading = fork { read_commands(events) }
         let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
         p.host.tools.live = true
+        p.host.tools.glass.read = .Some(glance)
+        p.host.tools.glass.room = room
         let _ = p.set_content("", "about:blank")
         say_hello(mut l.out)
         send(l)
         while !l.quit {
+            p.host.tools.glass.top = p.top
+            if p.host.tools.glass.at.is_some() {
+                // The window has a picture that this loop didn't paint.
+                p.host.tools.glass.at = .None
+                l.marks = 0
+                l.hash = 0
+            }
             let commands = std.mem.take(mut p.host.tools.wire)
             for i in 0..commands.len() {
                 stay(mut p)
@@ -202,7 +221,7 @@ fn set_visible(mut l: Live, mut p: web.Page, seen: bool) {
     p.host.tools.minimized = l.hidden
     l.tidy_at = if l.hidden { std.perf.now_ns() + TIDY_SOON } else { 0 }
     // Paint afresh when it is seen again.
-    l.waiting = false
+    p.host.tools.glass.waiting = false
     l.hash = 0
     l.marks = 0
     l.drawn = 0
@@ -498,7 +517,16 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
             send(l)
             l.out.clear()
         }
-        .Shown(slot) => { l.showing = .Some(slot); l.waiting = false }
+        .Shown(slot) => { p.host.tools.glass.showing = .Some(slot); p.host.tools.glass.waiting = false }
+        .ScrollTo(y) => {
+            l.rolling = true
+            p.host.tools.glass.rolls = true
+            let by = y - p.host.view.scroll.y
+            if p.open_heap(p.top) is .Some(h) {
+                let _ = web.touch_scroll(mut p.runtimes[h.ix], base.NO_NODE, 0.0, by)
+                p.close_heap(h)
+            }
+        }
         .Copy => {
             let text = p.evaluate("String(getSelection())") catch { _ => "\"\"" }
             let plain = if (try std.json.Value.parse(text)) is .Ok(v) { v.as_str() ?? "" } else { "" }
@@ -573,6 +601,8 @@ fn mouse(mut l: Live, mut p: web.Page, kind: MouseKind, move q: web.Pointer, dx:
     }
     l.over = doc
     if kind is .Move | .Leave { hover(mut l, mut p, doc, node) }
+    p.host.enter(p.top)
+    let before = p.host.view.scroll.y
     let h = p.open_heap(doc) ?? return
     let scrolled = true
     match kind {
@@ -583,6 +613,14 @@ fn mouse(mut l: Live, mut p: web.Page, kind: MouseKind, move q: web.Pointer, dx:
     }
     p.close_heap(h)
     if !scrolled { p.wheel_outer(doc, dx, dy) }
+    if kind is .Wheel {
+        p.host.enter(p.top)
+        l.rolling = true
+        // At an end of the page nothing moves, which says nothing about what the wheel is over.
+        let (top, length) = p.host.place()
+        let ends = top <= 0.0 || top + p.host.view.size.h >= length - 1.0
+        if top != before || !ends { p.host.tools.glass.rolls = top != before }
+    }
 }
 
 /// Tells the window which pointer to show, and where the link under it goes.
@@ -692,7 +730,7 @@ fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     if now < l.drawn + FRAME { return l.drawn + FRAME }
     let _ = p.present()
     let marks = page_marks(mut p)
-    if l.waiting { return now + FRAME }
+    if p.host.tools.glass.waiting { return now + FRAME }
     let quiet = marks == l.marks
     if quiet && now < l.drawn + l.look { return l.drawn + l.look }
     p.host.enter(p.top)
@@ -704,7 +742,8 @@ fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     let done = std.perf.now_ns()
     let hash = std.bytes.load_u64_le(std.hash.blake3(px), 0)
     // A page that is slow to paint is painted less often, so its scripts get most of the time.
-    l.drawn = done + (done - now) / 2
+    l.drawn = if l.rolling { now } else { done + (done - now) / 2 }
+    l.rolling = false
     l.marks = marks
     if hash == l.hash || px.is_empty() || px.len() > l.room {
         l.look = std.num.min(l.look * 2, LAST_LOOK)
@@ -712,10 +751,11 @@ fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     }
     l.hash = hash
     l.look = FIRST_LOOK
-    let slot: u8 = if l.showing is .Some(0) { 1 } else { 0 }
+    let slot = p.host.tools.glass.free_slot()
     let _ = Native.copy(l.memory + slot.to_u64() * l.room, px.view_of())
-    l.waiting = true
-    say_frame(mut l.out, slot, w, h, ((done - now) / 1000).to_u32())
+    p.host.tools.glass.waiting = true
+    let (top, length) = p.host.place()
+    say_frame(mut l.out, slot, w, h, ((done - now) / 1000).to_u32(), top, length)
     send(l)
     l.drawn + FRAME
 }
