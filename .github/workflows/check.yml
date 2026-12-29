@@ -17,10 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: unpatched-engine, last: 0, what: "app server" }
-          - { name: six-server, last: 6, what: "server" }
-          - { name: seven-server, last: 7, what: "server" }
-          - { name: seven-page, last: 7, what: "livepage" }
+          - { name: with-webgl, last: 7, what: "livepage", more: 'Dep { name: "webgl" },' }
+          - { name: with-all, last: 7, what: "livepage", more: 'Dep { name: "webgl" }, Dep { name: "css" }, Dep { name: "layout" }, Dep { name: "fonts" }, Dep { name: "html" }, Dep { name: "unorm" }, Dep { name: "webcrypto" }, Dep { name: "vp8" },' }
+          - { name: six-page, last: 6, what: "livepage", more: "" }
+          - { name: seven-app, last: 7, what: "app engine", more: "" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -35,6 +35,8 @@ jobs:
           cp -r own/livepage pkg/livepage
           for change in $(ls own/patches/*.patch | head -${{ matrix.last }}); do patch -p1 --fuzz=0 < "$change"; done
           rm -rf own
+          sed -i 's/Dep { name: "base" }/${{ matrix.more }} &/' pkg/livepage/package.blood
+          cat pkg/livepage/package.blood
       - name: Install the compiler
         run: |
           packaging/ci/provision-compiler-memory.sh
