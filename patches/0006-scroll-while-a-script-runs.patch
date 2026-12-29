@@ -4,24 +4,40 @@
          rt.weighed = made
          weigh(mut rt)?
      }
-+    if rt.unweighed & 15 == 0 && rt.host.tools.glass.read.is_some() { web.glimpse(mut rt.host) }
++    if rt.unweighed & 15 == 0 && rt.host.tools.glass.on { web.glimpse(mut rt.host) }
      rt.unweighed -= 1
  }
  
 --- a/pkg/engine/web/glimpse.blood
 +++ b/pkg/engine/web/glimpse.blood
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,137 @@
 +/// Scrolling goes on while a script runs. The page is as it was last laid out until the script changes it,
 +/// so the interpreter stops now and then to paint it where the wheel would have it by now. Scripts don't
 +/// notice: the page only scrolls, with its events, when its turn comes.
 +namespace web
 +
 +/// What a window's message means for the picture.
-+pub enum Glance { Other, Roll { x: f32, y: f32 }, To(f32), Shown(u8) }
++priv enum Glance { Other, Roll { x: f32, y: f32 }, To(f32), Shown(u8) }
++
++/// Only what matters here, of the messages that the page program reads (`livepage/wire.blood`).
++priv fn glance(b: [u8]) -> Glance {
++    let number = { at: u64 => f32.from_bits(std.bytes.load_u32_le(b, at)) }
++    if b.len() == 22 && b[0] == 6 && b[1] == 3 {
++        let x = number(14)
++        let y = number(18)
++        return if x.is_finite() && y.is_finite() { .Roll { x, y } } else { .Other }
++    }
++    if b.len() == 5 && b[0] == 18 {
++        let y = number(1)
++        return if y.is_finite() { .To(y) } else { .Other }
++    }
++    if b.len() == 2 && b[0] == 9 { return .Shown(b[1]) }
++    .Other
++}
 +
 +pub struct Glass {
-+    /// Reads a message from the window. None when no window shows this page.
-+    pub read: Option<fn([u8]) -> Glance> = .None
++    /// A window shows this page.
++    pub on: bool = false
 +    pub top: u32 = 0
 +    /// Bytes for one picture.
 +    pub room: u64 = 0
@@ -51,7 +67,6 @@
 +    let started = std.perf.now_ns()
 +    if started < h.tools.glass.due { return }
 +    h.tools.glass.due = started + 4_000_000
-+    let read = h.tools.glass.read ?? return
 +    for _ in 0..64 {
 +        let .Some(e) = move h.io.next(0) else { break }
 +        h.backlog.push(move e)
@@ -60,7 +75,7 @@
 +    let rolls: Vec<Glance> = []
 +    let i: u64 = 0
 +    while i < h.tools.wire.len() {
-+        match read(h.tools.wire[i]) {
++        match glance(h.tools.wire[i]) {
 +            .Shown(slot) => { taken(mut h, slot); let _ = try h.tools.wire.remove(i); continue }
 +            .Other => {}
 +            g => rolls.push(g)
@@ -69,7 +84,7 @@
 +    }
 +    i = 0
 +    while i < h.backlog.len() {
-+        let g: Glance = if h.backlog[i] is .WsMessage { id, bytes, .. } && id == net.WIRE { read(bytes) } else { .Other }
++        let g: Glance = if h.backlog[i] is .WsMessage { id, bytes, .. } && id == net.WIRE { glance(bytes) } else { .Other }
 +        match g {
 +            .Shown(slot) => { taken(mut h, slot); let _ = try h.backlog.remove(i); continue }
 +            .Other => {}
@@ -122,6 +137,16 @@
 +    for n in [w, rows, ((ended - started) / 1000).to_u32(), top.to_bits(), length.to_bits()] { out.push_u32_le(n) }
 +    out.push_bytes(px)
 +    h.io.tell(out.view_of().to_vec())
++}
++
++test "only the wheel, the scrollbar and taken pictures count" {
++    let wheel: Vec<u8> = [6, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200, 66]
++    assert glance(wheel) is .Roll { x: 0.0, y: 100.0 }
++    wheel[1] = 0
++    assert glance(wheel) is .Other
++    assert glance([18, 0, 0, 200, 66]) is .To(100.0)
++    assert glance([18, 0, 0, 192, 127]) is .Other
++    assert glance([9, 1]) is .Shown(1) && glance([]) is .Other && glance([11]) is .Other
 +}
 --- a/pkg/engine/web/inspect.blood
 +++ b/pkg/engine/web/inspect.blood

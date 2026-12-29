@@ -137,7 +137,7 @@ fn serve(move io: net.Handle, memory: u64, room: u64) needs { std.sys.Stdio, std
         let reading = fork { read_commands(events) }
         let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
         p.host.tools.live = true
-        p.host.tools.glass.read = .Some(glance)
+        p.host.tools.glass.on = true
         p.host.tools.glass.room = room
         let _ = p.set_content("", "about:blank")
         say_hello(mut l.out)
