@@ -7,6 +7,10 @@ on:
       run:
         description: The number of the "Build live page for Windows" run to measure
         required: true
+      segment_heap:
+        description: Use the newer memory manager of Windows, the segment heap
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -26,6 +30,12 @@ jobs:
           path: in
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
+      - name: Switch to the segment heap
+        if: inputs.segment_heap
+        # Only for this program, and only on this machine, which is thrown away afterwards.
+        run: >
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\livepage.exe"
+          /v FrontEndHeapDebugOptions /t REG_DWORD /d 8 /f
       - name: Measure
         run: |
           pip install --quiet psutil
