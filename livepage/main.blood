@@ -23,6 +23,8 @@ const COOKIES: u64 = 200 * MILLISECOND
 const COOKIE_PART: u64 = 40
 /// The most of a file that goes into one message.
 const FILE_PART: u64 = 524_288
+/// How many messages may wait for the window to read them.
+const MESSAGES: u64 = 64
 /// A page is tidied this long after it loaded or was hidden, and a hidden one again now and then.
 const TIDY_SOON: u64 = 2000 * MILLISECOND
 const TIDY_AGAIN: u64 = 30_000 * MILLISECOND
@@ -45,7 +47,9 @@ shareable extern service Native {
 }
 const MAP_WRITE: u32 = 2
 
-struct Live {
+linear struct Live {
+    /// Finished messages for the window. One task writes them, so questions about requests can go in between.
+    tx: std.sync.Sink<Vec<u8>>
     /// Where the shared pictures start, and the room for each.
     memory: u64
     room: u64
@@ -97,17 +101,29 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if memory == 0 || bytes == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
         // A page from the web gets no files. What it may reach on the local network is still open.
         let config = net.Config { allow_file: false, cache_bytes: CACHE_BYTES }
-        net.with_io(config, { move io => serve(move io, Live { memory, room: bytes / SLOTS }) })
+        net.with_io(config, { move io => serve(move io, memory, bytes / SLOTS) })
         0
     }
 }
 
-fn send(l: Live) needs { std.sys.Stdio } { std.sys.Stdio.write_out(l.out.view_of()) catch { _ => {} } }
+fn send(l: Live) { let _ = l.tx.send(l.out.view_of().to_vec()) }
 
-fn serve(move io: net.Handle, move live: Live) needs { std.sys.Stdio, std.tasks.Tasks, Native } {
-    let l = move live
+/// Writes messages until an empty one. Without a window to read them, they are dropped.
+fn write_messages(all: std.sync.Channel<Vec<u8>>) needs { std.sys.Stdio } {
+    loop {
+        let bytes = all.recv() catch { _ => return }
+        if bytes.is_empty() { return }
+        std.sys.Stdio.write_out(bytes) catch { _ => {} }
+    }
+}
+
+fn serve(move io: net.Handle, memory: u64, room: u64) needs { std.sys.Stdio, std.tasks.Tasks, Native } {
+    let messages = std.sync.Channel.new<Vec<u8>>(MESSAGES)
+    let l = Live { tx: messages.sink(), memory, room }
     let events = io.rx.sink()
+    io.ask(messages.sink())
     scope {
+        let writing = fork { write_messages(messages) }
         let reading = fork { read_commands(events) }
         let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
         p.host.tools.live = true
@@ -138,7 +154,12 @@ fn serve(move io: net.Handle, move live: Live) needs { std.sys.Stdio, std.tasks.
         }
         p.close()
         std.tasks.Task.join_ok(move reading)
+        let _ = l.tx.send([])
+        std.tasks.Task.join_ok(move writing)
     }
+    let Live { tx, .. } = move l
+    tx.release()
+    messages.release()
     events.release()
 }
 
@@ -149,6 +170,11 @@ fn read_commands(events: std.sync.Sink<net.Event>) needs { std.sys.Stdio } {
         let whole = read_message(mut b)
         let bytes: Vec<u8> = if whole { b.view_of().to_vec() } else { [] }
         let last = bytes.is_empty() || bytes[0] == 11
+        if bytes.len() == 10 && bytes[0] == 17 {
+            // Whether a request may leave: the answer to a question of `judge.blood`.
+            let _ = events.send(.WsMessage { id: net.JUDGED, text: bytes[9] != 0, bytes: bytes[1..9].to_vec() })
+            continue
+        }
         let _ = events.send(.WsMessage { id: net.WIRE, text: false, bytes: move bytes })
         if last { return }
     }

@@ -1,0 +1,176 @@
+--- a/pkg/net/intercept.blood
++++ b/pkg/net/intercept.blood
+@@ -120,6 +120,7 @@
+ /// A paused response may already be complete there. In either case give
+ /// bindings exactly one terminal event, and never send the held request.
+ pub fn Handle.cancel(mut h: Handle, id: ReqId) {
++    if h.tap.mode is .Off && h.judge.is_some() && h.withhold(id) { h.tap.cancelled.push(id); return }
+     if h.tap.mode != .Off && (h.withhold(id) || h.tap.gate.paused.contains(id.raw)) {
+         h.drop_response(id)
+         h.tap.gate.ready.push(.Failed { id, kind: .Aborted, message: "cancelled" })
+--- a/pkg/net/judge.blood
++++ b/pkg/net/judge.blood
+@@ -0,0 +1,105 @@
++/// Requests that wait until someone outside says whether they may leave: a browser window that blocks
++/// adverts and trackers. A request the window refuses fails, as if its server weren't there.
++namespace net
++
++/// The id of an answer among the events: `text` says whether to refuse, `bytes` is the request's id.
++pub const JUDGED: ReqId = ReqId { raw: 0xFFFF_FFFF_FFFF_FFFE }
++
++/// From now on, `out` gets a question for every request.
++pub fn Handle.ask(mut h: Handle, move out: std.sync.Sink<Vec<u8>>) {
++    if move (std.mem.replace(mut h.judge, .Some(move out))) is .Some(old) { old.release() }
++}
++
++/// Send a request, or ask about it first.
++priv fn ask_or_send(mut h: Handle, id: ReqId, move req: Request) {
++    if h.judge is .Some(out) && is_judged(req) {
++        let _ = out.send(question(id, req))
++        h.tap.held.push((id, move req))
++        return
++    }
++    h.send(.Start { id, req: move req })
++}
++
++/// The page itself was asked for by a person, and so were files.
++priv fn is_judged(req: Request) -> bool {
++    if req.dest is .Document || (req.dest is .Other && req.stream) || req.referrer.is_empty() { return false }
++    req.url.starts_with("https:") || req.url.starts_with("http:")
++}
++
++/// A message for the window: its length, 12, the id, what it is for, its address, the asking document's
++/// and the page's.
++priv fn question(id: ReqId, req: Request) -> Vec<u8> {
++    let o = std.bytes.Bytes.new()
++    let kind: u8 = match req.dest {
++        .Frame => 1, .Style => 2, .Script | .Worker => 3, .Image => 4, .Font => 5, .Media => 6, .Fetch | .Xhr => 7, _ => 0
++    }
++    let top: view str = if req.top.is_empty() { req.referrer } else { req.top }
++    o.push_u32_le((21 + req.url.len() + req.referrer.len() + top.len()).to_u32())
++    o.push_byte(12)
++    o.push_u64_le(id.raw)
++    o.push_byte(kind)
++    push_text(mut o, req.url)
++    push_text(mut o, req.referrer)
++    push_text(mut o, top)
++    o.view_of().to_vec()
++}
++priv fn push_text(mut o: std.bytes.Bytes, text: str) { o.push_u32_le(text.len().to_u32()); o.push_str(text) }
++
++/// The answer came. A request that was cancelled meanwhile isn't held any more.
++priv fn judged(mut h: Handle, refuse: bool, bytes: [u8]) -> Option<Event> {
++    if bytes.len() != 8 { return .None }
++    let raw: u64 = 0
++    for i in 0..8u64 { raw |= bytes[i].to_u64() << (8 * i) }
++    let i = h.tap.held.find_index({ r => r.0.raw == raw }) ?? return .None
++    let r = h.tap.held.remove(i) catch { NotFound {} => return .None }
++    if refuse { return .Some(.Failed { id: r.0, kind: .Blocked, message: "blocked: an advert or a tracker" }) }
++    h.send(.Start { id: r.0, req: r.1.clone() })
++    .None
++}
++
++/// The next event for the page. Answers are dealt with on the way, even while a script waits.
++priv fn next_judged(mut h: Handle, timeout_ns: u64) -> Option<Event> {
++    if !h.tap.cancelled.is_empty() {
++        let id = h.tap.cancelled.remove(0) catch { NotFound {} => return .None }
++        return .Some(.Failed { id, kind: .Aborted, message: "cancelled" })
++    }
++    let until = std.perf.now_ns() + timeout_ns
++    let left = timeout_ns
++    loop {
++        let ev = match move h.rx.recv_timeout(left) { .Ok(ev) => move ev, .Err(_) => return .None }
++        match move ev {
++            .WsMessage { id, text, bytes } if id == JUDGED => {
++                if judged(mut h, text, bytes) is .Some(end) { return .Some(end.clone()) }
++            }
++            other => return .Some(move other)
++        }
++        let now = std.perf.now_ns()
++        left = if now < until { until - now } else { 0 }
++    }
++}
++
++test "a request waits for its answer" {
++    let tx = std.sync.Channel.new<Cmd>(8)
++    let asked = std.sync.Channel.new<Vec<u8>>(8)
++    let rx = std.sync.Channel.new<Event>(8)
++    let answers = rx.sink()
++    let h = Handle.make(tx.sink(), move rx, Boot.disabled(0.0, [0; 32]))
++    h.ask(asked.sink())
++    let page = h.start(Request { url: "https://a.test/", dest: .Document })
++    let advert = h.start(Request { url: "https://ads.test/a.js", dest: .Script, referrer: "https://a.test/" })
++    let script = h.start(Request { url: "https://a.test/b.js", dest: .Script, referrer: "https://a.test/" })
++    let gone = h.start(Request { url: "https://a.test/c.js", dest: .Script, referrer: "https://a.test/" })
++    assert tx.len() == 1 && asked.len() == 3 && page.raw == 1
++    h.cancel(gone)
++    let _ = answers.send(.WsMessage { id: JUDGED, text: false, bytes: [gone.raw.to_u8(), 0, 0, 0, 0, 0, 0, 0] })
++    let _ = answers.send(.WsMessage { id: JUDGED, text: false, bytes: [script.raw.to_u8(), 0, 0, 0, 0, 0, 0, 0] })
++    let _ = answers.send(.WsMessage { id: JUDGED, text: true, bytes: [advert.raw.to_u8(), 0, 0, 0, 0, 0, 0, 0] })
++    assert h.next(0) is .Some(.Failed { id, kind: .Aborted, .. }) && id == gone
++    assert h.next(0) is .Some(.Failed { id, kind: .Blocked, .. }) && id == advert
++    assert h.next(0) is .None
++    assert tx.len() == 2 && h.tap.held.is_empty()
++    answers.release()
++    h.close()
++    tx.release()
++    asked.release()
++}
+--- a/pkg/net/protocol.blood
++++ b/pkg/net/protocol.blood
+@@ -370,6 +370,8 @@
+     pub tx: std.sync.Sink<Cmd>
+     pub rx: std.sync.Channel<Event>
+     pub waker: Option<std.sys.Waker>
++    /// Whoever decides about requests gets a message for each. See `judge.blood`.
++    pub judge: Option<std.sync.Sink<Vec<u8>>> = .None
+     pub next_id: u64
+     /// Unix milliseconds when `std.perf.now_ns()` read `epoch_ns`, so a page can tell the date.
+     pub epoch_ms: f64
+@@ -426,7 +428,7 @@
+ pub fn Handle.start(mut h: Handle, move req: Request) -> ReqId {
+     let id = h.fresh_id()
+     if h.tap.disable_cache { req.cache = .NoStore }
+-    if h.tap.mode is .Off { h.send(.Start { id, req: move req }) } else { tapped_start(mut h, id, move req) }
++    if h.tap.mode is .Off { ask_or_send(mut h, id, move req) } else { tapped_start(mut h, id, move req) }
+     id
+ }
+ 
+@@ -444,6 +446,7 @@
+             other => return .Some(move other)
+         }
+     }
++    if h.judge.is_some() { return next_judged(mut h, timeout_ns) }
+     match move h.rx.recv_timeout(timeout_ns) {
+         .Ok(ev) => .Some(move ev)
+         .Err(_) => .None
+@@ -457,7 +460,8 @@
+ 
+ pub fn Handle.close(move h: Handle) {
+     h.send(.Quit)
+-    let Handle { tx, rx, waker, .. } = move h
++    let Handle { tx, rx, waker, judge, .. } = move h
++    if move judge is .Some(s) { s.release() }
+     tx.release()
+     rx.release()
+     if move waker is .Some(w) { w.release() }
+--- a/pkg/net/tap.blood
++++ b/pkg/net/tap.blood
+@@ -30,6 +30,8 @@
+     pub mode: TapMode = .Off
+     pub notes: Vec<TapNote> = []
+     pub held: Vec<(ReqId, Request)> = []
++    /// Requests that ended while they waited for `Handle.judge`.
++    pub cancelled: Vec<ReqId> = []
+     /// Set while the event loop itself waits. Any other wait is a script or a layout that can't go on
+     /// without an answer, so nothing may be held then.
+     pub patient: bool = false
+@@ -138,7 +140,7 @@
+ /// Keep its original request id and the normal automation policy.
+ pub fn Handle.resume_request(mut h:Handle,id:ReqId,move req:Request) {
+     if h.tap.disable_cache { req.cache = .NoStore }
+-    if h.tap.mode is .Off { h.send(.Start {id,req:move req}) }
++    if h.tap.mode is .Off { ask_or_send(mut h,id,move req) }
+     else { tapped_start(mut h,id,move req) }
+ }
+ pub fn Handle.observe_local(mut h:Handle, ev:Event) {

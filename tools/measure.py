@@ -7,12 +7,14 @@ does. Only the first is on screen, so only its pictures are taken.
 import ctypes
 import mmap
 import os
+import queue
 import re
 import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections import Counter
 
 import psutil
@@ -31,8 +33,36 @@ SITES = [
 ]
 PICTURES = 3840 * 2160 * 4 * 2
 MB = 1024 * 1024
-HELLO, RESIZE, GO, SHOWN, QUIT, VISIBLE, TIDY = 0, 1, 2, 9, 11, 12, 13
-FRAME, STATUS, MEMORY = 1, 2, 6
+HELLO, RESIZE, GO, SHOWN, QUIT, VISIBLE, TIDY, ANSWER = 0, 1, 2, 9, 11, 12, 13, 17
+FRAME, STATUS, MEMORY, QUESTION = 1, 2, 6, 12
+
+# Filter lists for "--block", by the EasyList authors: https://easylist.to
+LISTS = [f"https://easylist.to/easylist/{name}.txt" for name in ("easylist", "easyprivacy")]
+KINDS = ["other", "subdocument", "stylesheet", "script", "image", "font", "media", "xmlhttprequest"]
+questions = queue.Queue()
+
+
+def judge(lists):
+    """Answers what pages ask before a request leaves. The library wants one thread."""
+    engine = None
+    if lists:
+        import adblock
+
+        rules = adblock.FilterSet()
+        for text_of_list in lists:
+            rules.add_filter_list(text_of_list)
+        engine = adblock.Engine(rules)
+    while True:
+        page, body = questions.get()
+        kind, at, texts = KINDS[body[9]], 10, []
+        for _ in range(3):
+            size = struct.unpack_from("<I", body, at)[0]
+            texts.append(body[at + 4 : at + 4 + size].decode())
+            at += 4 + size
+        refuse = bool(engine and engine.check_network_urls(texts[0], texts[1], kind).matched)
+        page.asked += 1
+        page.refused += refuse
+        page.send(ANSWER, body[1:9] + bytes([refuse]))
 
 
 class Region(ctypes.Structure):
@@ -83,6 +113,8 @@ class Page:
         self.address, self.shown = address, shown
         self.title, self.loading, self.frames, self.memory_text = "", True, 0, ""
         name = f"livepage-measure-{os.getpid()}-{number}"
+        self.asked = self.refused = 0
+        self.lock = threading.Lock()
         self.memory = mmap.mmap(-1, PICTURES, tagname=name)
         self.process = subprocess.Popen(
             [program, name, str(PICTURES)],
@@ -99,8 +131,9 @@ class Page:
         threading.Thread(target=self.read, daemon=True).start()
 
     def send(self, kind, body=b""):
-        self.process.stdin.write(struct.pack("<IB", len(body) + 1, kind) + body)
-        self.process.stdin.flush()
+        with self.lock:
+            self.process.stdin.write(struct.pack("<IB", len(body) + 1, kind) + body)
+            self.process.stdin.flush()
 
     def read(self):
         out = self.process.stdout
@@ -110,6 +143,8 @@ class Page:
                 self.frames += 1
                 if self.shown:
                     self.send(SHOWN, body[1:2])
+            elif body[0] == QUESTION:
+                questions.put((self, body))
             elif body[0] == MEMORY:
                 self.memory_text = body[5:].decode()
             elif body[0] == STATUS:
@@ -126,7 +161,11 @@ class Page:
 
 def main():
     program = os.path.abspath(sys.argv[1])
-    sites = sys.argv[2:] or SITES
+    block = "--block" in sys.argv
+    sites = [a for a in sys.argv[2:] if a != "--block"] or SITES
+    lists = [urllib.request.urlopen(url, timeout=60).read().decode() for url in LISTS] if block else []
+    threading.Thread(target=judge, args=(lists,), daemon=True).start()
+    print("Adverts and trackers are", "blocked" if block else "not blocked")
     pages = [Page(program, n, site, n == 1) for n, site in enumerate(sites)]
     started = time.time()
     print("Private MB of each page over time:")
@@ -149,7 +188,8 @@ def main():
             f"  private {info.private / MB:.0f} MB, in memory {info.rss / MB:.0f} MB, peak {info.peak_wset / MB:.0f} MB, "
             f"console helper {helpers / MB:.0f} MB, {page.frames} pictures, {busy:.0f}% of a processor at rest\n"
             f"  allocations: {sum(big) / MB:.0f} MB in {len(big)} of 1 MB or more, {small / MB:.0f} MB in smaller ones\n"
-            f"  largest: " + " ".join(f"{size / MB:.1f}" for size in big[:16])
+            f"  largest: " + " ".join(f"{size / MB:.1f}" for size in big[:16]) + "\n"
+            f"  requests: {page.asked}, of which refused {page.refused}"
         )
     print("\nPrivate MB after each way to free memory:")
     for ways, name in ((0, "before"), (1, "garbage"), (2, "painted"), (4, "spare"), (8, "unused")):

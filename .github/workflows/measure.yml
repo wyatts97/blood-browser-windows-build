@@ -20,6 +20,10 @@ jobs:
   measure:
     runs-on: windows-2025
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        block: ['', '--block']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,5 +42,5 @@ jobs:
           /v FrontEndHeapDebugOptions /t REG_DWORD /d 8 /f
       - name: Measure
         run: |
-          pip install --quiet psutil
-          python -u tools/measure.py in/livepage.exe
+          pip install --quiet psutil==7.2.2 adblock==0.6.0
+          python -u tools/measure.py in/livepage.exe ${{ matrix.block }}
