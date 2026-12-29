@@ -5,7 +5,7 @@
      priv nodes: Map<u64, Ref> = Map.new()
      priv pictures: Map<u64, u32> = Map.new()
 +    /// What `edits` was, plus one, when the picture was made.
-+    priv shown: Map<u64, u64> = Map.new()
++    priv shown: Map<u64, u32> = Map.new()
 +    /// How many pictures were made.
 +    pub changes: u64 = 0
      /// Files that scripts drew lately, decoded. An animation draws the same few every frame.
@@ -42,7 +42,7 @@
 -        if p.host.canvases.pictures.lookup(k) is .Some(i) && i < p.host.pictures.items.len() {
 -            p.host.pictures.items[i] = move picture
 +        // Copying a canvas that nobody drew on since costs as much as drawing it.
-+        let edits = cv(p.runtimes[realm], r).edits + 1
++        let edits = ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32()
 +        let had = p.host.canvases.pictures.lookup(k)
 +        if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { continue }
 +        p.host.canvases.shown.insert(k, edits)
@@ -83,14 +83,14 @@
 +    if !l.passive && (name == "wheel" || name == "mousewheel") {
 +        // A window that scrolls by itself has to ask first.
 +        if default_passive(rt.host.doc, this, name) { rt.host.view.wheel_kept = true }
-+        else if this.as_node().is_some() && !rt.host.view.wheel_nodes.contains(this.as_node().ix) { rt.host.view.wheel_nodes.push(this.as_node().ix) }
++        else if this.as_node().is_some() { let _ = rt.host.view.wheel_nodes.insert(this.as_node().ix) }
 +    }
      let i = listener_list(mut rt.host.events, this)
      for x in rt.host.events.lists[i] {
          if !x.removed && !x.handler && x.callback == callback && x.capture == l.capture && x.name == name { return }
 --- /dev/null
 +++ b/pkg/engine/web/film.blood
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,187 @@
 +/// A page for a window. The page's own thread notes what to draw (`paint.film`) and goes on. Another thread turns that
 +/// into strips, and the window moves those by itself when the wheel turns.
 +namespace web
@@ -234,7 +234,8 @@
 +        let across = s.overflow_x is .Auto | .Scroll && x.scroll_w > x.client_width() + 1.0
 +        if down || across { found.push(b) }
 +    }
-+    let nodes = h.view.wheel_nodes.clone()
++    let nodes: Vec<u32> = []
++    for n in h.view.wheel_nodes { nodes.push(n) }
 +    h.view.frames.for_each { node, _ => nodes.push(node) }
 +    for n in nodes {
 +        let b = if n < h.view.tree.of_node.len() { h.view.tree.of_node[n] } else { layout.NONE }
@@ -428,12 +429,41 @@
      pub phone: Option<Phone> = .None
 +    /// A script may keep the page from scrolling when the wheel turns, anywhere or over these elements.
 +    pub wheel_kept: bool = false
-+    pub wheel_nodes: Vec<u32> = []
++    pub wheel_nodes: Set<u32> = Set.new()
 +    /// A script listens to the wheel.
 +    pub wheel_heard: bool = false
      pub phone_dirty: bool = true
      pub scripts: Scripts = Scripts {}
      /// The debugger of this document's target needs script source records.
+@@ -423,6 +428,8 @@ pub fn ImageSlot.name(s: ImageSlot) -> view str { if s.key.is_empty() { s.url }
+ 
+ priv struct Parked { doc: dom.Document, view: View }
+ 
++/// The compiler refuses closures over a type with more than 4,096 types behind it, and this one is close. A `Map<u32, u32>`
++/// counts again in each struct that spells it: use a type that the struct has already.
+ pub linear struct Host {
+     pub observe: bool = false
+     pub observation: u32 = 0
+--- a/pkg/engine/web/html_heap.blood
++++ b/pkg/engine/web/html_heap.blood
+@@ -154,7 +154,7 @@ priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
+     let owes = if rt.draining { 0u64 } else { (rt.jobs.len() - rt.next_job).saturating_sub(rt.marked) }
+     rt.marked += owes
+     if owes != 0 && !rt.host.scheduler.owed.contains(from) {
+-        rt.host.scheduler.owed.push(from)
++        rt.host.scheduler.owed.insert(from, 0)
+         rt.host.schedule(.Microtask, NO_SLOT, 0, false)
+     }
+     rt.depth = back.depth
+@@ -171,7 +171,7 @@ pub fn run_owed(mut rt: js.Runtime, doc: u32) {
+         rt.marked -= 1
+         rt.run_jobs(1) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
+     }
+-    if rt.marked == 0 { rt.host.scheduler.owed.retain { d => d != doc } }
++    if rt.marked == 0 { let _ = rt.host.scheduler.owed.remove(doc) }
+     peer_leave(mut rt, back)
+ }
+ 
 --- a/pkg/engine/web/inspect.blood
 +++ b/pkg/engine/web/inspect.blood
 @@ -50,6 +50,8 @@ pub struct ToolDrag { pub doc: u32, pub items: Vec<(str, str)>, pub mask: u32 }
@@ -511,6 +541,51 @@
      // Pictures and fonts that only styles name are asked for once something would show them.
      if p.host.view.phase is .Interactive | .Complete { let _ = p.host.start_late_loads() }
      p.host.enter(back)
+--- a/pkg/engine/web/page_runtime.blood
++++ b/pkg/engine/web/page_runtime.blood
+@@ -51,7 +51,7 @@ priv fn stop_guest(mut h: Host) {
+     h.note("a frame took too long, its scripts were stopped")
+     h.scheduler.alarms.retain { a => a.doc != doc }
+     h.scheduler.micro.retain { m => m.0 != doc }
+-    h.scheduler.owed.retain { d => d != doc }
++    let _ = h.scheduler.owed.remove(doc)
+ }
+ 
+ /// Drain a promise checkpoint and, only for opt-in timings, attribute its inclusive
+--- a/pkg/engine/web/page_tasks.blood
++++ b/pkg/engine/web/page_tasks.blood
+@@ -58,7 +58,7 @@ pub struct Scheduler {
+     priv alarms: Vec<Alarm> = []
+     priv micro: Vec<(u32, u32)> = []
+     /// Documents whose promises wait in `micro`, each once.
+-    priv owed: Vec<u32> = []
++    priv owed: Map<u32,u64> = Map.new()
+     priv next: u32 = 0
+     priv epoch: u64 = 0
+     /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
+@@ -291,10 +291,11 @@ priv fn checkpoint(mut p: Page) {
+         if i >= 100_000 || now() >= p.host.deadline {
+             p.host.note("microtask limit")
+             // The promises of other documents aren't lost: they get a task of their own.
+-            for doc in std.mem.take(mut p.host.scheduler.owed) {
++            let owed = std.mem.replace(mut p.host.scheduler.owed, Map.new())
++            owed.for_each { doc, _ => {
+                 p.host.enter(doc)
+                 p.host.schedule(.Details, NO_SLOT, 0, false)
+-            }
++            } }
+             break
+         }
+         let m = p.host.scheduler.micro[i]
+@@ -302,7 +303,7 @@ priv fn checkpoint(mut p: Page) {
+         // Without a callback it's a task that does nothing itself: the promises of its document run at its end.
+         if m.1 == NO_SLOT {
+             if !p.host.scheduler.owed.contains(m.0) { i += 1; continue }
+-            p.host.scheduler.owed.retain { d => d != m.0 }
++            let _ = p.host.scheduler.owed.remove(m.0)
+         }
+         let job = Task.Callback { kind: if m.1 == NO_SLOT { .Details } else { .Microtask }, handle: m.1, stamp_ms: 0.0 }
+         let _ = dispatch(mut p, move job)
 --- a/pkg/paint/background.blood
 +++ b/pkg/paint/background.blood
 @@ -212,7 +212,7 @@ priv fn paint_canvas(mut p: Painter, mut db: fonts.FontDb, v: View, page: base.R
@@ -587,8 +662,8 @@
          if p.c.record { p.c.ops.push(.Bitmap(s.bm.clone(),dst,color.a.to_f32()/255.0)) }
 +        else if p.c.film {
 +            let mark = stir(glyph_mark(key),54)
-+            if !p.cache.sent.contains(mark) {
-+                p.cache.sent.insert(mark)
++            if !has_sent(p.cache, mark) {
++                note_sent(mut p.cache, mark)
 +                p.c.reel.cargo.push((mark,.Pixels(s.bm.clone())))
 +            }
 +            p.c.reel.image(mark,dst,rect(0.0,0.0,1.0,1.0),.Smooth,color.a.to_f32()/255.0)
@@ -672,7 +747,7 @@
      pub editors: Map<u32,str> = Map.new()
      pub items: Vec<Picture>
 +    /// How often the pixels of an item were replaced.
-+    pub stamps: Map<u32,u64> = Map.new()
++    pub stamps: Map<u32, u32> = Map.new()
  }
  
  @derive(Copy)
@@ -1331,8 +1406,8 @@
 +
 +/// Hand over a picture, unless that happened before.
 +priv fn send(mut p: Painter, key: u64, move what: Cargo) {
-+    if p.cache.sent.contains(key) { return }
-+    p.cache.sent.insert(key)
++    if has_sent(p.cache, key) { return }
++    note_sent(mut p.cache, key)
 +    p.c.reel.cargo.push((key, move what))
 +}
 +
@@ -1340,13 +1415,13 @@
 +priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
 +    match images.items[ix] {
 +        .Pixels(bm) => {
-+            let key = stir(stir(p.cache.salt ^ 52, ix.to_u64()), images.stamps.lookup(ix) ?? 0)
-+            if !p.cache.sent.contains(key) { send(mut p, key, .Pixels(bm.clone())) }
++            let key = stir(stir(p.cache.salt ^ 52, ix.to_u64()), (images.stamps.lookup(ix) ?? 0).to_u64())
++            if !has_sent(p.cache, key) { send(mut p, key, .Pixels(bm.clone())) }
 +            .Some(key)
 +        }
 +        .Encoded(e) => {
 +            let key = stir(p.cache.salt ^ 53, ix.to_u64())
-+            if !p.cache.sent.contains(key) { send(mut p, key, .File(e.clone())) }
++            if !has_sent(p.cache, key) { send(mut p, key, .File(e.clone())) }
 +            .Some(key)
 +        }
 +        _ => .None
@@ -1582,21 +1657,28 @@
 +}
 --- a/pkg/paint/render.blood
 +++ b/pkg/paint/render.blood
-@@ -6,6 +6,10 @@ pub struct Cache {
+@@ -6,6 +6,11 @@ pub struct Cache {
      /// Selected byte interval for each text node; refreshed by the page before painting.
      pub selection: Map<u32,(u32,u32)> = Map.new()
      priv glyphs: Glyphs
 +    /// Tells this cache's pictures from another's.
 +    priv salt: u64 = 0
-+    /// Pictures the drawing threads have.
-+    priv sent: Set<u64> = Set.new()
++    /// Pictures the drawing threads have: the two halves of their keys. A type that `Cache` has already, for the reason
++    /// told at `web.Host`.
++    priv sent: Map<u32,(u32,u32)> = Map.new()
      priv strikes: Map<GlyphKey,Strike> = Map.new()
      priv strike_bytes: u64 = 0
      /// Decoded pixels by index in `Images.items`.
-@@ -29,6 +33,15 @@ pub fn Cache.forget_scene(mut c: Cache) {
+@@ -29,6 +34,21 @@ pub fn Cache.forget_scene(mut c: Cache) {
      c.scene_armed = false
  }
  
++priv fn has_sent(c: Cache, key: u64) -> bool {
++    if c.sent.lookup(low_half(key)) is .Some(rest) { rest.0 == (key >> 32).to_u32() } else { false }
++}
++priv fn note_sent(mut c: Cache, key: u64) { c.sent.insert(low_half(key), ((key >> 32).to_u32(), 0)) }
++priv fn low_half(key: u64) -> u32 { (key & 0xffffffff).to_u32() }
++
 +/// Fonts arrived: letters drawn so far may look different, pictures don't.
 +pub fn Cache.forget_text(mut c: Cache) {
 +    c.glyphs = new_glyphs()
@@ -1609,7 +1691,7 @@
  /// Documents share a cache, and animations restyle without a new version.
  /// Opts `c` into Scene reuse; direct `render_with` callers without layout/style
  /// invalidation leave the cache unarmed and rebuild the Scene on each call.
-@@ -58,6 +71,12 @@ priv struct Painter {
+@@ -58,6 +78,12 @@ priv struct Painter {
      /// Drawing the mask for `background-clip: text`: text only, all of it black.
      text_mask: bool
      lcd: bool = false
@@ -1622,7 +1704,7 @@
  }
  
  /// Boxes nested deeper than this aren't painted, so a hostile page can't run the stack out.
-@@ -141,15 +160,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
+@@ -141,15 +167,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
      } else { raster.Canvas.new(w, h) }
      canvas.bound_work()
      let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
@@ -1639,7 +1721,7 @@
      let v = View { tree, doc, css: styles, images, scene, scale }
      let p = Painter {
          c: Device { canvas: move canvas }, cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
-@@ -186,6 +197,19 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
+@@ -186,6 +204,19 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
      p.c.canvas.finish()
  }
  
@@ -1659,7 +1741,7 @@
  priv fn save(mut p: Painter) {
      p.c.save()
      p.states.push(State { m: p.m, cull: p.cull })
-@@ -266,6 +290,7 @@ priv fn positioned_clip(mut p:Painter,v:View,b:u32) -> bool {
+@@ -266,6 +297,7 @@ priv fn positioned_clip(mut p:Painter,v:View,b:u32) -> bool {
  priv fn paint_item(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_box: u32) {
      if ix != 0 && !sees(p, v.scene.items[ix].reach) { return }
      if p.depth >= MAX_DEPTH { return }
@@ -1667,7 +1749,7 @@
      p.depth += 1
      let b = v.scene.items[ix].box
      if v.scene.items[ix].changes_canvas {
-@@ -640,14 +665,14 @@ pub fn color_filter(f: css.Filter) -> [f32; 20] {
+@@ -640,14 +672,14 @@ pub fn color_filter(f: css.Filter) -> [f32; 20] {
  /// Sample the already-painted backdrop, not the contents of the new group.
  /// Reflect the input at the border and round only the output clip.
  priv fn backdrop(mut p: Painter,v: View,s: css.ComputedStyle,r: base.Rect) {
