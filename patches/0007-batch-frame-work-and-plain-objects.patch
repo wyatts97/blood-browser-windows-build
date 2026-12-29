@@ -94,6 +94,17 @@
                          if prop.op is .PatDefault {
                              let j = b.jump(JDEF, r)
                              expr(mut b, u, prop.b, r)
+--- a/pkg/engine/js/checkpoint.blood
++++ b/pkg/engine/js/checkpoint.blood
+@@ -94,6 +94,8 @@
+     rt.gc_stress = source.gc_stress
+     rt.gc_due = source.gc_due
+     rt.full_due = source.full_due
++    rt.draining = source.draining
++    rt.marked = source.marked
+     rt.debt = source.debt
+     rt.gc_at = source.gc_at
+     rt.gc_min = source.gc_min
 --- a/pkg/engine/js/interpreter.blood
 +++ b/pkg/engine/js/interpreter.blood
 @@ -1381,6 +1381,17 @@
