@@ -18,11 +18,11 @@ from collections import Counter
 import psutil
 
 SITES = [
-    "about:blank",
     "https://en.wikipedia.org/wiki/Web_browser",
     "https://news.ycombinator.com/",
     "https://www.bbc.com/news",
     "https://github.com/rust-lang/rust",
+    "https://stackoverflow.com/questions",
     "https://www.rust-lang.org/",
     "https://developer.mozilla.org/en-US/docs/Web",
     "https://www.nasa.gov/",
