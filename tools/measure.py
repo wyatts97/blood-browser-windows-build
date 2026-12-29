@@ -7,6 +7,7 @@ does. Only the first is on screen, so only its pictures are taken.
 import ctypes
 import mmap
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -65,6 +66,13 @@ def allocations(pid):
     return found
 
 
+def version():
+    """The version of the messages, as the program itself has it."""
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "livepage", "wire.blood")
+    with open(source, encoding="utf-8") as file:
+        return int(re.search(r"VERSION: u32 = (\d+)", file.read())[1])
+
+
 def text(value):
     data = value.encode()
     return struct.pack("<I", len(data)) + data
@@ -82,7 +90,7 @@ class Page:
             stdout=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        self.send(HELLO, struct.pack("<I", 1))
+        self.send(HELLO, struct.pack("<I", version()))
         self.send(RESIZE, struct.pack("<IIfB", 1280, 720, 1.0, 0))
         if not shown:
             self.send(VISIBLE, b"\0")
