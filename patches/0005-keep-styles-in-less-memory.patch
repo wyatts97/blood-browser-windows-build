@@ -1,0 +1,96 @@
+--- a/pkg/css/sheet.blood
++++ b/pkg/css/sheet.blood
+@@ -49,6 +49,7 @@
+     let ctx = RuleCtx {}
+     rules(mut sheet, s, 0, end_of(s), move ctx, 0)
+     sheet.source = move s.text
++    if !reader && sheet.rules.len() >= FEW_RULES { sheet.tighten() }
+     sheet
+ }
+ priv struct RuleCtx {
+@@ -161,7 +162,10 @@
+                 let .Some(names) = layer_names(s,a+1,z,body) else { continue }
+                 layers = move names
+             }
+-            sheet.at_rules.push(AtRule { layer_name: ctx.layer_name.clone(), conditions: ctx.conditions.clone(), name: name.clone(), prelude: pre.clone(), body: if body && !(s.reader && name is "media" | "supports" | "container") { span_text(s, z + 1, end) } else { "" }, text: if s.reader { "" } else { span_text(s, a, i) } })
++            // The rules in a block are kept as rules, and keyframes as the whole text.
++            let block = body && name is "media" | "supports" | "container" | "layer" | "scope" | "starting-style"
++            let once = block || (body && name is "keyframes" | "-webkit-keyframes")
++            sheet.at_rules.push(AtRule { layer_name: ctx.layer_name.clone(), conditions: ctx.conditions.clone(), name: name.clone(), prelude: pre.clone(), body: if once { "{}" } else if body { span_text(s, z + 1, end) } else { "" }, text: if s.reader || block { "" } else { span_text(s, a, i) } })
+             if name == "layer" {
+                 for part in layers {
+                     let layer = part.clone()
+--- a/pkg/css/tighten.blood
++++ b/pkg/css/tighten.blood
+@@ -0,0 +1,71 @@
++namespace css
++
++/// Style sheets repeat themselves: each declaration, class name and media query that comes again shares the
++/// memory of the first. Lists give back the room they grew by.
++/// Sheets with fewer rules have little to share.
++priv const FEW_RULES: u64 = 16
++
++priv struct Pool { texts: std.Map<str, str> = std.Map.new(), decls: std.Map<str, Declaration> = std.Map.new() }
++
++priv fn Pool.text(mut p: Pool, mut s: str) {
++    if s.is_empty() { return }
++    if p.texts.get_cloned(s) is .Some(old) { s = move old; return }
++    p.texts.insert(s.clone(), s.clone())
++}
++priv fn fitted<T: std.Storable>(mut list: Vec<T>) {
++    if list.is_empty() { return }
++    let all = std.mem.take(mut list)
++    let out: Vec<T> = Vec.with_capacity(all.len())
++    for x in move all { out.push(move x) }
++    list = move out
++}
++
++pub fn Sheet.tighten(mut sheet: Sheet) {
++    let p = Pool {}
++    for r in mut sheet.rules {
++        p.text(mut r.selector_text)
++        p.text(mut r.layer_name)
++        for c in mut r.conditions { p.text(mut c.0); p.text(mut c.1) }
++        for d in mut r.block.declarations {
++            let key = "${d.name}:${d.value}${if d.important { "!" } else { "" }}"
++            if p.decls.get_cloned(key) is .Some(old) { d = move old; continue }
++            p.text(mut d.name)
++            p.text(mut d.value)
++            fitted(mut d.fields)
++            p.decls.insert(move key, d.clone())
++        }
++        fitted(mut r.block.declarations)
++        for s in mut r.selectors.items {
++            for c in mut s.parts {
++                p.text(mut c.tag); p.text(mut c.foreign_tag); p.text(mut c.ns); p.text(mut c.id)
++                for x in mut c.classes { p.text(mut x) }
++                fitted(mut c.classes)
++                for a in mut c.attrs { p.text(mut a.name); p.text(mut a.val) }
++                fitted(mut c.attrs)
++                fitted(mut c.tests)
++            }
++            fitted(mut s.parts)
++        }
++        fitted(mut r.selectors.items)
++    }
++    fitted(mut sheet.rules)
++}
++
++test "a tightened sheet has the same rules" {
++    let text = "@media (min-width: 9px) { .a.b > #c[d=e]:not(.f, .a) { color: red; margin: 1px 2px; --x: 1px; --x: 2px !important } }
++        .a { color: red } .a { color: red !important } @layer z { .a::before { content: 'x'; background: url(a.png) } }
++        @scope (.a) to (.b) { p { color: red } } @keyframes k { to { color: red } } @font-face { font-family: q; src: url(q) }"
++    let loose = parse_sheet(text, "https://a.test/")
++    let tight = parse_sheet(text, "https://a.test/")
++    tight.tighten()
++    assert loose.rules.len() == 5
++    assert [r.serialize() for r in loose.rules] == [r.serialize() for r in tight.rules]
++    assert [r.conditions.clone() for r in loose.rules] == [r.conditions.clone() for r in tight.rules]
++    assert [r.layer_name.clone() for r in loose.rules] == [r.layer_name.clone() for r in tight.rules]
++    assert [r.selectors.items.len() for r in loose.rules] == [r.selectors.items.len() for r in tight.rules]
++}
++test "blocks don't keep the text of their rules" {
++    let sheet = parse_sheet("@layer a; @media print { p { color: red } } @layer b { p { color: red } } @keyframes k { to { color: red } } @page { margin: 0 }", "")
++    assert [at.text.is_empty() for at in sheet.at_rules] == [false, true, true, false, false]
++    assert sheet.at_rules[4].descriptor("margin") == "0" && sheet.rules.len() == 2
++}
