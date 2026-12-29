@@ -7,6 +7,9 @@ on:
       run:
         description: The number of the "Build live page for Windows" run to compare
         required: true
+      what:
+        description: What to compare, as a list in JSON
+        default: '["speedometer", "sites", "typing"]'
 
 permissions:
   actions: read
@@ -19,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [speedometer, sites, typing]
+        what: ${{ fromJSON(inputs.what) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

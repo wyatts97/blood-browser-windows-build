@@ -112,6 +112,7 @@ class Page:
     def __init__(self, program, number, address, shown):
         self.address, self.shown = address, shown
         self.title, self.loading, self.frames, self.memory_text = "", True, 0, ""
+        self.length = 0
         name = f"livepage-measure-{os.getpid()}-{number}"
         self.asked = self.refused = 0
         self.lock = threading.Lock()
@@ -141,6 +142,7 @@ class Page:
             body = out.read(struct.unpack("<I", head)[0])
             if body[0] == FRAME:
                 self.frames += 1
+                self.length = round(struct.unpack_from("<f", body, 18)[0]) if len(body) >= 22 else 0
                 if self.shown:
                     self.send(SHOWN, body[1:2])
             elif body[0] == QUESTION:

@@ -23,9 +23,16 @@ import websocket
 
 CHROME = os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe")
 KEY, KEYS = 7, 40
+# A browser that has just started is still busy with itself.
+SETTLE = 5
 FIRST = """new Promise((done) => new PerformanceObserver((l) => {
     const e = l.getEntriesByName("first-contentful-paint")[0]; if (e) done(e.startTime) })
     .observe({ type: "paint", buffered: true }))"""
+
+
+# How long the page is, how many files it asked for, and its title: whether both got the same page.
+WHOLE = """[document.documentElement.scrollHeight, performance.getEntriesByType("resource").length,
+    document.title.slice(0, 30)]"""
 
 
 class Live(measure.Page):
@@ -192,25 +199,36 @@ def sites(program, _folder, rounds):
             for name in ("ours", "chrome") if turn % 2 else ("chrome", "ours"):
                 if name == "chrome":
                     page = Chrome()
+                    time.sleep(SETTLE)
+                    page.value("1")
                     page.events.clear()
                     start = time.perf_counter()
                     page.ask("Page.navigate", url=site)
                     loaded = page.loaded(30)
                     shown = page.value(FIRST) if loaded else None
-                    results[name].append((round(shown) if shown else None, ms(loaded, start)))
+                    whole = page.value(WHOLE)
+                    results[name].append((round(shown) if shown else None, ms(loaded, start), *whole))
                 else:
                     page = Live(program, len(rows) * 10 + turn, "about:blank")
-                    time.sleep(1.5)
+                    time.sleep(SETTLE)
                     while not page.pictures.empty():
                         page.pictures.get()
                     page.title, page.loading = "", True
                     start = time.perf_counter()
                     page.send(measure.GO, measure.text(site))
                     shown = page.first_content(start + 30)
-                    while (page.loading or not page.title) and time.perf_counter() < start + 30:
+                    # Loaded once it stays so: a page may stop for a moment between two steps.
+                    done = None
+                    while time.perf_counter() < start + 30:
+                        now = time.perf_counter()
+                        if page.loading or not page.title:
+                            done = None
+                        elif done is None:
+                            done = now
+                        elif now - done > 1:
+                            break
                         time.sleep(0.005)
-                    done = time.perf_counter() if not page.loading and page.title else None
-                    results[name].append((ms(shown, start), ms(done, start)))
+                    results[name].append((ms(shown, start), ms(done, start), page.length, page.asked, page.title[:30]))
                 page.close()
         rows.append(results)
         print(site, json.dumps(results), flush=True)
