@@ -1,4 +1,4 @@
-/// pagemem ADDRESS SECONDS HOSTS: opens the page, works on it for this long, then only waits. Requests to
+/// pagemem ADDRESS SECONDS HOSTS: opens the page, tells after this long, and ends 20 s later. Requests to
 /// a host in the file HOSTS, one in each line, are refused.
 namespace pagemem
 
@@ -37,7 +37,9 @@ fn work(move io: net.Handle, url: str, seconds: u64, hosts: std.Map<str, bool>) 
         p.host.tools.live = true
         let _ = p.set_content("", "about:blank")
         p.start(url, TURN_MS) catch { e => std.sys.Stdio.eprintln(e.message) }
-        let until = std.perf.now_ns() + seconds * SECOND
+        let told = false
+        let tell_at = std.perf.now_ns() + seconds * SECOND
+        let until = tell_at + 20 * SECOND
         while std.perf.now_ns() < until {
             p.host.deadline = web.deadline_in(TURN_MS)
             p.host.enter(p.top)
@@ -47,11 +49,13 @@ fn work(move io: net.Handle, url: str, seconds: u64, hosts: std.Map<str, bool>) 
                 p.host.ensure_layout()
             }
             let _ = p.pump(std.num.min(until, std.perf.now_ns() + SECOND / 10))
+            if !told && std.perf.now_ns() >= tell_at {
+                // The profiler takes its picture now.
+                told = true
+                p.host.enter(p.top)
+                std.sys.Stdio.eprintln("ready: ${p.title()}, ${p.host.documents()} documents")
+            }
         }
-        p.host.enter(p.top)
-        std.sys.Stdio.eprintln("ready: ${p.title()}, ${p.host.documents()} documents")
-        // The profiler takes its picture now.
-        std.time.sleep(std.time.seconds(20))
         p.close()
         let _ = end.send([])
         std.tasks.Task.join_ok(move answering)
