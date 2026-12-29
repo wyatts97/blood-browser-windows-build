@@ -4,7 +4,7 @@
 /// text starts with its `u32` length. Positions are in CSS pixels, sizes in screen pixels.
 namespace livepage
 
-pub const VERSION: u32 = 1
+pub const VERSION: u32 = 2
 pub const MAX_MESSAGE: u64 = 1_048_576
 
 @derive(Copy, Eq, Show) pub struct BadMessage {}
@@ -33,6 +33,10 @@ pub enum Command {
     Visible(bool)
     /// Frees memory, one bit for each way (`tidy` in main.blood), and tells what is used.
     Tidy(u8)
+    /// `again` for the next place, else from the one selected now. Answered with `say_found`.
+    Find { text: str, back: bool, again: bool }
+    /// Cookies that other tabs got.
+    Cookies(Vec<net.Cookie>)
 }
 
 pub const SHIFT: u8 = 1
@@ -113,6 +117,8 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
         11 => .Quit
         12 => .Visible(get_u8(b, mut r)? != 0)
         13 => .Tidy(get_u8(b, mut r)?)
+        14 => .Find { text: get_text(b, mut r)?, back: get_u8(b, mut r)? != 0, again: get_u8(b, mut r)? != 0 }
+        15 => .Cookies(net.cookies_from_json(get_text(b, mut r)?) catch { _ => fail BadMessage {} })
         _ => fail BadMessage {}
     }
     if r.at != b.len() { fail BadMessage {} }
@@ -183,6 +189,9 @@ pub fn say_hover(mut o: std.bytes.Bytes, cursor: str, link: str) {
 pub fn say_open(mut o: std.bytes.Bytes, url: str) { begin(mut o, 4); put_text(mut o, short(url)); finish(mut o) }
 /// What the page's memory is used for, in words for a person.
 pub fn say_memory(mut o: std.bytes.Bytes, text: str) { begin(mut o, 6); put_text(mut o, text); finish(mut o) }
+pub fn say_found(mut o: std.bytes.Bytes, found: bool) { begin(mut o, 7); put_flag(mut o, found); finish(mut o) }
+/// Cookies that changed here, as JSON.
+pub fn say_cookies(mut o: std.bytes.Bytes, list: str) { begin(mut o, 8); put_text(mut o, list); finish(mut o) }
 pub fn say_copied(mut o: std.bytes.Bytes, text: str) { begin(mut o, 5); put_text(mut o, short(text)); finish(mut o) }
 
 test "commands are read, and cut or padded ones are refused" {
@@ -193,6 +202,8 @@ test "commands are read, and cut or padded ones are refused" {
     assert (try decode(go)).is_err()
     let hide: Vec<u8> = [12, 0]
     assert (try decode(hide)) is .Ok(.Visible(v)) && !v
+    let look: Vec<u8> = [14, 1, 0, 0, 0, 97, 0, 1]
+    assert (try decode(look)) is .Ok(.Find { text, back: false, again: true }) && text == "a"
     let size: Vec<u8> = [1, 128, 7, 0, 0, 56, 4, 0, 0, 0, 0, 192, 63, 0]
     assert (try decode(size)) is .Ok(.Resize { width: 1920, height: 1080, dark: false, .. })
     size[1] = 0
@@ -205,7 +216,7 @@ test "random bytes never crash the reader" {
     for _ in 0..20000 {
         let n = rng.below(48)
         let b: Vec<u8> = std.Vec.from_fn(n, { _ => (rng.next() & 255).to_u8() })
-        if n > 0 { b[0] = rng.below(13).to_u8() }
+        if n > 0 { b[0] = rng.below(16).to_u8() }
         for i in 1..n { if rng.below(3) != 0 { b[i] = 0 } }
         let _ = (try decode(b)).is_ok()
     }

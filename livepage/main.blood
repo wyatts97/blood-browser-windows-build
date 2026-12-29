@@ -16,7 +16,11 @@ const FRAME: u64 = 16 * MILLISECOND
 /// Drawing on a canvas leaves no trace in the document, so a quiet page is looked at now and then.
 const FIRST_LOOK: u64 = 100 * MILLISECOND
 const LAST_LOOK: u64 = 2000 * MILLISECOND
-const LOAD_TIMEOUT_MS: u64 = 30_000
+/// How long the engine may work before it hears from us again.
+const TURN_MS: u64 = 30_000
+/// Changed cookies go to the window this often at most, and this many in one message.
+const COOKIES: u64 = 200 * MILLISECOND
+const COOKIE_PART: u64 = 40
 /// A page is tidied this long after it loaded or was hidden, and a hidden one again now and then.
 const TIDY_SOON: u64 = 2000 * MILLISECOND
 const TIDY_AGAIN: u64 = 30_000 * MILLISECOND
@@ -56,6 +60,11 @@ struct Live {
     /// The address last asked for, for an error page to try again.
     wanted: str = ""
     failure: str = ""
+    /// The cookies the window knows of, by what makes each one itself. See `share_cookies`.
+    known: std.Map<str, str> = std.Map.new()
+    cookie_turns: u64 = 0
+    /// When to look for changed cookies again.
+    cookies_at: u64 = 0
     cursor: str = ""
     link: str = ""
     over: u32 = 0
@@ -97,24 +106,30 @@ fn serve(move io: net.Handle, move live: Live) needs { std.sys.Stdio, std.tasks.
     scope {
         let reading = fork { read_commands(events) }
         let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
+        p.host.tools.live = true
         let _ = p.set_content("", "about:blank")
         say_hello(mut l.out)
         send(l)
         while !l.quit {
             let commands = std.mem.take(mut p.host.tools.wire)
             for i in 0..commands.len() {
+                stay(mut p)
                 // The reader sends nothing when the window is gone or talks nonsense.
                 let c = decode(commands[i]) catch { _ => .Quit }
                 act(mut l, mut p, move c)
                 if l.quit { break }
             }
             if l.quit { break }
+            stay(mut p)
             open_windows(mut l, mut p)
             p.host.enter(p.top)
             let next = show(mut l, mut p)
             report(mut l, mut p)
             rest(mut l, mut p)
-            let _ = p.pump(if l.tidy_at != 0 { std.num.min(next, l.tidy_at) } else { next })
+            let cookies = share_cookies(mut l, mut p)
+            if l.tidy_at != 0 { next = std.num.min(next, l.tidy_at) }
+            if cookies != 0 { next = std.num.min(next, cookies) }
+            let _ = p.pump(next)
         }
         p.close()
         std.tasks.Task.join_ok(move reading)
@@ -182,6 +197,95 @@ fn rest(mut l: Live, mut p: web.Page) needs { Native } {
     l.tidy_at = if l.hidden { now + TIDY_AGAIN } else { 0 }
 }
 
+/// The engine gives a page a time by which all must be done, and ends its scripts then. A page in a window has none.
+fn stay(mut p: web.Page) { p.host.deadline = web.deadline_in(TURN_MS) }
+
+/// Selects the next place that has `text`, and brings it into view. `again` leaves the one selected now.
+fn find(mut l: Live, mut p: web.Page, text: str, back: bool, again: bool) needs { std.sys.Stdio } {
+    let selected = "getSelection()"
+    if text == "" { p.execute("${selected}.removeAllRanges()") catch { _ => {} } }
+    else if !again { p.execute("${selected}.rangeCount && ${selected}.collapseToStart()") catch { _ => {} } }
+    p.host.enter(p.top)
+    let found = false
+    if text != "" && p.open_heap(p.top) is .Some(h) {
+        found = web.Window_find(mut p.runtimes[h.ix], text, false, back, true, false, false, false)
+        p.close_heap(h)
+    }
+    if found { p.execute("${selected}.focusNode.parentElement.scrollIntoView({block:'center',inline:'nearest'})") catch { _ => {} } }
+    say_found(mut l.out, found)
+    send(l)
+}
+
+fn cookie_key(c: net.Cookie) -> str {
+    "${c.domain}\n${c.path}\n${c.name}\n${c.partition}\n${c.host_only}\n${c.cross_site_ancestor}"
+}
+
+/// Tells the window which cookies changed, for the other tabs. Answers when to look again, 0 for no need.
+fn share_cookies(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio } {
+    if std.mem.take(mut p.host.tools.jar) is .Some(jar) {
+        let changed = cookie_news(mut l.known, jar)
+        let at: u64 = 0
+        while at < changed.len() {
+            let end = std.num.min(at + COOKIE_PART, changed.len())
+            say_cookies(mut l.out, net.cookies_to_json(changed[at..end].to_vec()))
+            send(l)
+            at = end
+        }
+    }
+    if p.host.tools.cookie_turns == l.cookie_turns { return 0 }
+    let now = std.perf.now_ns()
+    if now < l.cookies_at { return l.cookies_at }
+    l.cookies_at = now + COOKIES
+    l.cookie_turns = p.host.tools.cookie_turns
+    p.host.io.send(.AllCookies(net.WIRE))
+    0
+}
+
+/// What differs from what is known, and remembers it. One that is gone comes as one that expired long ago.
+fn cookie_news(mut known: std.Map<str, str>, jar: Vec<net.Cookie>) -> Vec<net.Cookie> {
+    let changed: Vec<net.Cookie> = []
+    let all: std.Map<str, str> = std.Map.new()
+    for c in jar {
+        let key = cookie_key(c)
+        let text = std.json.encode<net.Cookie>(c)
+        let same = if known.get_view(key) is .Some(old) { old == text } else { false }
+        if !same { changed.push(c.clone()) }
+        all.insert(move key, move text)
+    }
+    known.for_each { key, text =>
+        if all.get_view(key).is_none() && (try std.json.decode<net.Cookie>(text)) is .Ok(c) {
+            let gone = c.clone()
+            gone.value = ""
+            gone.expires = .Some(GONE)
+            changed.push(move gone)
+        }
+    }
+    known = move all
+    changed
+}
+const GONE: i64 = 1
+
+fn learn_cookies(mut l: Live, mut p: web.Page, move list: Vec<net.Cookie>) {
+    for c in list {
+        let key = cookie_key(c)
+        if c.expires is .Some(at) && at <= GONE { let _ = l.known.remove(key) }
+        else { l.known.insert(move key, std.json.encode<net.Cookie>(c)) }
+    }
+    p.host.io.send(.LoadCookies(move list))
+}
+
+test "only cookies that changed are told, and those that are gone" {
+    let known: std.Map<str, str> = std.Map.new()
+    let jar: Vec<net.Cookie> = [net.Cookie { name: "a", value: "1", domain: "x.test" }, net.Cookie { name: "b", value: "2", domain: "x.test" }]
+    assert cookie_news(mut known, jar).len() == 2
+    assert cookie_news(mut known, jar).is_empty()
+    jar[0].value = "3"
+    let _ = try jar.remove(1)
+    let news = cookie_news(mut known, jar)
+    assert news.len() == 2
+    assert news[0].value == "3" && news[1].name == "b" && news[1].expires is .Some(1)
+}
+
 /// What scripts no longer use.
 const GARBAGE: u8 = 1
 /// Decoded pictures and drawn letters, which painting makes again.
@@ -244,10 +348,13 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
             p.make_journeys()
         }
         .Reload => {
-            if l.failure != "" { let again = l.wanted.clone(); go(mut l, mut p, again) }
+            let failed = if l.failure != "" { l.wanted.clone() } else if p.host.view.error.is_some() { p.host.doc.url.clone() } else { "" }
+            if failed != "" { go(mut l, mut p, failed) }
             else { p.execute("location.reload()") catch { _ => {} } }
         }
-        .Stop => p.execute("window.stop()") catch { _ => {} }
+        .Stop => p.stop()
+        .Find { text, back, again } => find(mut l, mut p, text, back, again)
+        .Cookies(list) => learn_cookies(mut l, mut p, move list)
         .Mouse { kind, x, y, button, buttons, count, mods, dx, dy } => {
             let q = web.Pointer {
                 at: base.Point { x, y }, button: button.to_i16(), buttons: buttons.to_u16(), count: count.to_i32()
@@ -299,7 +406,7 @@ fn go(mut l: Live, mut p: web.Page, url: str) needs { std.sys.Stdio } {
     say_status(mut l.out, now)
     send(l)
     l.status = move now
-    let _ = p.goto_timed(url, LOAD_TIMEOUT_MS) catch { e => { l.failure = e.message.clone(); return } }
+    p.start(url, TURN_MS) catch { e => { l.failure = e.message.clone() } }
 }
 
 fn resize(mut p: web.Page, w: f32, h: f32, scale: f32, dark: bool) {
@@ -466,6 +573,9 @@ fn page_marks(mut p: web.Page) -> u64 {
 fn show(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio, Native } {
     let now = std.perf.now_ns()
     if l.hidden { return now + LAST_LOOK }
+    // The last page stays in view until the next one arrives.
+    p.host.enter(p.top)
+    if p.host.view.phase is .Requested { return now + LAST_LOOK }
     if now < l.drawn + FRAME { return l.drawn + FRAME }
     let _ = p.present()
     let marks = page_marks(mut p)
