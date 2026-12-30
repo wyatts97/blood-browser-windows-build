@@ -244,10 +244,11 @@ def typing(program, folder, _rounds):
     time.sleep(4)
     times = []
     for i in range(KEYS):
-        while not page.pictures.empty():
-            page.pictures.get()
         # Not in step with the screen.
         time.sleep(0.2 + i * 0.0037)
+        # What came until now, such as after the last key went up, isn't an answer to this one.
+        while not page.pictures.empty():
+            page.pictures.get()
         start = time.perf_counter()
         page.key(1, "a")
         try:
