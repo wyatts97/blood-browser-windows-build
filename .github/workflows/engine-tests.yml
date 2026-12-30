@@ -13,6 +13,9 @@ on:
       of:
         description: 'In how many parts they are split'
         default: '8'
+      only:
+        description: 'Only test files whose path has this'
+        default: ''
 
 permissions:
   contents: read
@@ -60,11 +63,13 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version | grep -F "blood $version "
       - name: Test
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           blood pkg fetch
           set -o pipefail
           # A test that hangs is named instead of taking the others with it, and one that takes all memory leaves its log.
-          grep -rlE '^test ' pkg --include='*.blood' | sort | awk 'NR % ${{ inputs.of }} == ${{ matrix.part }}' > files.txt
+          grep -rlE '^test ' pkg --include='*.blood' | grep -E "$ONLY" | sort | awk 'NR % ${{ inputs.of }} == ${{ matrix.part }}' > files.txt
           wc -l files.txt
           cat files.txt
           sudo systemd-run --scope -q -p MemoryMax=14G -p MemorySwapMax=20G --uid=$(id -u) --setenv=PATH="$HOME/.blood/bin:$PATH" --setenv=HOME="$HOME" \
