@@ -9,7 +9,7 @@
      /// For tests: give unused slots away at every restyle.
      pub always_sweep: bool = false
      /// Make the styles of pseudo-elements that can't show, too (lazy_pseudo.blood).
-@@ -490,6 +492,7 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
+@@ -496,6 +498,7 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
          }
          let anchor = origin
          let distance = std.u32.MAX
@@ -183,7 +183,7 @@
 +}
 --- a/pkg/css/walk.blood
 +++ b/pkg/css/walk.blood
-@@ -413,7 +413,7 @@ priv fn list_container(mut st:Styles, n:base.NodeId) { if !st.containers.contain
+@@ -414,7 +414,7 @@ priv fn list_container(mut st:Styles, n:base.NodeId) { if !st.containers.contain
  
  /// Style `top` and what is below it, as far as `plan` says that something can be different there. `all`:
  /// everything can. `alone`: end at `top` and tell what those below it have to know.
@@ -192,7 +192,7 @@
      if depth > 32 { return NOTHING }
      let tree = if depth == 0 { doc.root } else { top }
      let n = top
-@@ -469,6 +469,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+@@ -470,6 +470,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
          let _ = mark_element(mut initial,doc,doc.at(host))
      }
      masks.push(initial)
@@ -201,7 +201,7 @@
      // Ancestors inside the walk, and by level how many elements of the list came by. A filter is made
      // for a level when something there has to be matched.
      let path: Vec<base.NodeId> = []
-@@ -526,6 +528,15 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+@@ -527,6 +529,15 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                  subject = mark_element(mut child,doc,doc.at(n))
                  masks.push(child)
              } else { subject = own_bits(doc,doc.at(n)) }
@@ -217,7 +217,7 @@
              collect(e, doc, n, universal, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
              if e.index.tags.get_view(doc.atoms.text(el.name)) is .Some(rs) {
                  if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {
-@@ -547,6 +558,12 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+@@ -548,6 +559,12 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
              for cl in el.classes {
                  if selector_bucket(e.index.classes, doc.atoms.text(cl), e.quirks) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
              }
@@ -230,7 +230,7 @@
              }
              // Equal img attributes can have different source hints.
              let share = !(el.name == base.atom.IMG && doc.is_element(el.parent,base.atom.PICTURE))
-@@ -758,7 +775,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+@@ -759,7 +776,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
          }
          if doc.at(n).shadow.is_some() {
              let shadow = doc.at(n).shadow
@@ -239,7 +239,7 @@
          }
          if doc.at(n).first.is_some() {
              path.push(n)
-@@ -774,6 +791,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
+@@ -775,6 +792,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
              }
              // The filter for the children of whatever comes next has to be another one.
              masks.truncate(path.len() + 1)
@@ -247,7 +247,7 @@
              if n == top { break }
              n = doc.at(n).next
          }
-@@ -822,7 +840,8 @@ pub fn Engine.style_all(mut e: Engine, mut doc: dom.Document) -> Styles {
+@@ -823,7 +841,8 @@ pub fn Engine.style_all(mut e: Engine, mut doc: dom.Document) -> Styles {
      st.resolved.push(Resolved { parent: NO_STYLE, props: Fields {}, vars: Map.new() })
      let root = doc.root
      let plan = Plan { all:true }
@@ -257,7 +257,7 @@
      sheets_applied(mut e)
      let made = st.pool.len()
      set_enough(mut st,made)
-@@ -880,7 +899,8 @@ priv fn forget(mut styles:Styles, doc:dom.Document, top:base.NodeId, depth:u32)
+@@ -881,7 +900,8 @@ priv fn forget(mut styles:Styles, doc:dom.Document, top:base.NodeId, depth:u32)
  priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Plan) {
      grow(mut styles,doc)
      let roots = std.mem.take(mut plan.roots)
@@ -267,7 +267,7 @@
      // Ancestors first: what changes below them is then right the first time.
      let order:Vec<(u32,base.NodeId)> = []
      for n in plan.alone {
-@@ -892,8 +912,8 @@ priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Pla
+@@ -893,8 +913,8 @@ priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Pla
      order.sort_by { a, b => a.0.cmp(b.0) }
      for item in order {
          let n = item.1

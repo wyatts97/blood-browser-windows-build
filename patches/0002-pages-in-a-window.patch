@@ -14,8 +14,8 @@
      pub net_delay: f64 = 0.0
 --- a/pkg/engine/web/loader_events.blood
 +++ b/pkg/engine/web/loader_events.blood
-@@ -24,7 +24,9 @@ priv fn event_id(ev: net.Event) -> u64 {
- pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+@@ -26,7 +26,9 @@ pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+     if ev is .CookieBatch(cookies) { h.publish_cookie_batch(cookies); return }
      if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
      let id = event_id(ev)
 +    if ev is .Head | .Failed { h.tools.cookie_turns += 1 }
@@ -58,7 +58,7 @@
  /// Load `text` as the document at `url`.
 --- a/pkg/engine/web/page_runtime.blood
 +++ b/pkg/engine/web/page_runtime.blood
-@@ -163,7 +163,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
+@@ -164,7 +164,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
          return true
      }
      let over = rt.terminated && !rt.out_of_memory && budget != 0 && now() >= budget && (budget == cutoff || !evaluation)

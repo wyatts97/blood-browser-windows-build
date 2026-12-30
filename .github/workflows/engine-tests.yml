@@ -29,7 +29,7 @@ permissions:
 
 env:
   # Blood Browser v0.1.12. The commit is pinned, because a tag can be moved.
-  ENGINE_COMMIT: ffd5efa8f0cfba6b58e37a28cc61d596fa66c7dd
+  ENGINE_COMMIT: fd4887d2df48e83064c142f948ff26bc97c452b9
 
 jobs:
   test:

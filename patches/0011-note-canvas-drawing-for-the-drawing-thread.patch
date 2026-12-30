@@ -376,7 +376,7 @@
  }
 --- a/pkg/engine/web/page.blood
 +++ b/pkg/engine/web/page.blood
-@@ -594,7 +594,7 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
+@@ -595,7 +595,7 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
          fail LoadError { kind: .Unsupported, message: "the picture would be ${clip.w.to_u32()} by ${clip.h.to_u32()} CSS px, too big" }
      }
      snapshot_ranges(mut p)
