@@ -43,20 +43,18 @@ class Live(measure.Page):
         self.asked_at = time.perf_counter()
         super().__init__(program, number, address, True)
 
-    def send(self, kind, body=b""):
-        if kind == measure.SHOWN:
-            now = time.perf_counter()
-            start = body[0] * (measure.PICTURES // 2)
-            self.pictures.put((now, self.memory[start : start + 1280 * 720 * 4]))
-        super().send(kind, body)
+    def drawn(self, width, places):
+        if places:
+            now, size = time.perf_counter(), width * measure.STRIP * 4
+            self.pictures.put((now, [self.memory[p * size : (p + 1) * size] for p in places]))
 
     def first_content(self, until):
         while time.perf_counter() < until:
             try:
-                at, pixels = self.pictures.get(timeout=0.2)
+                at, strips = self.pictures.get(timeout=0.2)
             except queue.Empty:
                 continue
-            if self.title and pixels != pixels[:4] * (len(pixels) // 4):
+            if self.title and any(s != s[:4] * (len(s) // 4) for s in strips):
                 return at
         return None
 

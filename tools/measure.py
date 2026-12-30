@@ -33,7 +33,8 @@ SITES = [
 ]
 PICTURES = 3840 * 2160 * 4 * 2
 MB = 1024 * 1024
-HELLO, RESIZE, GO, SHOWN, QUIT, VISIBLE, TIDY, ANSWER = 0, 1, 2, 9, 11, 12, 13, 17
+HELLO, RESIZE, GO, QUIT, VISIBLE, TIDY, ANSWER, TAKEN = 0, 1, 2, 11, 12, 13, 17, 19
+STRIP = 256
 FRAME, STATUS, MEMORY, QUESTION = 1, 2, 6, 12
 
 # Filter lists for "--block", by the EasyList authors (https://easylist.to), from the copy that uBlock Origin publishes.
@@ -142,9 +143,12 @@ class Page:
             body = out.read(struct.unpack("<I", head)[0])
             if body[0] == FRAME:
                 self.frames += 1
-                self.length = round(struct.unpack_from("<f", body, 18)[0]) if len(body) >= 22 else 0
+                epoch, width, places = self.strips(body)
                 if self.shown:
-                    self.send(SHOWN, body[1:2])
+                    self.drawn(width, places)
+                    # Without this the page soon has no room left and stops drawing.
+                    if places:
+                        self.send(TAKEN, struct.pack(f"<I{len(places)}H", epoch, *places))
             elif body[0] == QUESTION:
                 questions.put((self, body))
             elif body[0] == MEMORY:
@@ -156,6 +160,23 @@ class Page:
                     texts.append(body[at + 4 : at + 4 + size].decode())
                     at += 4 + size
                 self.title, self.loading = texts[1], bool(body[at])
+
+    def strips(self, body):
+        """Which strips a page is drawn on, and in which places of the shared memory the new ones are."""
+        epoch, width, _, _, _, _, self.length = struct.unpack_from("<IIIIiff", body, 1)
+        self.length = round(self.length)
+        at = 30 + 4 + 17 * struct.unpack_from("<I", body, 30)[0]
+        parts, places = struct.unpack_from("<I", body, at)[0], []
+        at += 4
+        for _ in range(parts):
+            many = struct.unpack_from("<I", body, at + 1)[0]
+            at += 5
+            places += [place for _, place in struct.iter_unpack("<iI", body[at : at + 8 * many]) if place != 0xFFFFFFFF]
+            at += 8 * many
+        return epoch, width, places
+
+    def drawn(self, width, places):
+        """New strips are there."""
 
     def private(self):
         return psutil.Process(self.process.pid).memory_info().private
