@@ -78,8 +78,8 @@
      assert h.next(0) is .Some(.Failed { id, kind: .Blocked, .. }) && id == advert
      assert h.next(0) is .None
      assert tx.len() == 2 && h.tap.held.is_empty()
-+    assert h.diary.lines.len() == 6
-+    assert h.diary.lines[1].contains("https://ads.test/a.js") && h.diary.lines[5].contains("FAILED")
++    assert h.diary.lines.len() == 5
++    assert h.diary.lines[1].contains("https://ads.test/a.js") && h.diary.lines[4].contains("FAILED")
      answers.release()
      h.close()
      tx.release()
