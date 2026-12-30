@@ -55,11 +55,12 @@
      if bitmap { ctx.settings.color_type = .Unorm8 }
      let width = HTMLCanvasElement_width(rt.host.doc, this).to_u64()
      let height = HTMLCanvasElement_height(rt.host.doc, this).to_u64()
-@@ -369,7 +384,14 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
+@@ -369,8 +384,15 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
  
  /// Outside dispatch the document’s slots live in its idle runtime.
  /// Read the owning realm directly instead of building a document-to-realm table.
 -priv fn cv_prepare(mut p: Page) {
+-    for k in p.host.canvases.nodes.keys_view() {
 +///
 +/// `pixels`: for a picture that is drawn here, not by the thread that keeps the pixels of noted canvases.
 +priv fn cv_prepare(mut p: Page, pixels: bool) {
@@ -68,9 +69,10 @@
 +        p.host.canvases.told = Map.new()
 +        p.host.canvases.shown = Map.new()
 +    }
-     for k in p.host.canvases.nodes.keys_view() {
++    for k in p.host.canvases.nodes.keys() {
          let doc = k >> 32
          if doc != p.host.at && doc >= p.host.parked.len() { continue }
+         let n = base.NodeId { ix:k.to_u32() }
 @@ -378,12 +400,30 @@ priv fn cv_prepare(mut p: Page) {
          let .Some(r) = p.host.canvases.nodes.lookup(k) else { continue }
          let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
