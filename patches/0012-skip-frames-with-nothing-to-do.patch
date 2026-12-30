@@ -1,3 +1,14 @@
+--- a/pkg/engine/web/canvas_notes_tests.blood
++++ b/pkg/engine/web/canvas_notes_tests.blood
+@@ -22,7 +22,7 @@ priv const NOTED_SCENE: str = """
+     const all = () => { const c = canvas.getContext('2d'); return c.getImageData(0, 0, canvas.width, canvas.height).data.join(); };
+ """
+ 
+-priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw } {
++priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw, std.sys.IoError } {
+     let rt = js.Runtime.new()?
+     defer rt.close()
+     rt.host.tools.glass.on = noted
 --- a/pkg/engine/web/loader_scripts.blood
 +++ b/pkg/engine/web/loader_scripts.blood
 @@ -216,6 +216,22 @@ priv fn run_script(mut p: Page, ix: u32) {
