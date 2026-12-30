@@ -21,6 +21,9 @@ fn Spot.key(s: Spot) -> u64 { (s.part.to_u64() << 32) | s.row.to_u32().to_u64() 
 @derive(Copy)
 struct Job { spot: Spot, mark: u64, place: u16 }
 
+/// A picture that changes: what it was last, under which key that is in the stock, and its canvas if notes come for it.
+struct Easel { round: u32, key: u64, canvas: raster.Canvas }
+
 struct Stage {
     memory: u64
     bytes: u64
@@ -29,6 +32,8 @@ struct Stage {
     files: std.Map<u64, paint.Encoded> = std.Map.new()
     stock: std.Map<u64, raster.Bitmap> = std.Map.new()
     stock_bytes: u64 = 0
+    /// Pictures that change, by number: canvases, and frames that are drawn apart.
+    easels: std.Map<u64, Easel> = std.Map.new()
     /// The marks of the strips the window has.
     held: std.Map<u64, u64> = std.Map.new()
     /// Places in the shared memory that nobody uses.
@@ -103,6 +108,7 @@ fn Stage.take(mut s: Stage, move o: web.Order) {
                 s.files = std.Map.new()
                 s.stock = std.Map.new()
                 s.stock_bytes = 0
+                s.easels = std.Map.new()
             }
             for i in 0..act.film.parts.len() {
                 while act.film.parts[i].cargo.try_pop() is .Some(c) { s.keep(move c) }
@@ -155,7 +161,37 @@ fn Stage.keep(mut s: Stage, move c: (u64, paint.Cargo)) {
             s.stock.insert(key, move b)
         }
         .File(e) => s.files.insert(key, move e)
+        .Taped(t) => s.repaint(key, move t)
     }
+}
+
+/// Bring a picture that changes up to date. Nothing shows what it was before any more.
+fn Stage.repaint(mut s: Stage, key: u64, move t: paint.Taped) {
+    let easel = Easel { round: 0, key: 0, canvas: raster.Canvas.new(0, 0) }
+    let known = false
+    if s.easels.remove(t.id) is .Some(had) {
+        known = had.round == t.round
+        if s.stock.remove(had.key) is .Some(b) { s.stock_bytes -= std.num.min(s.stock_bytes, b.px.len()) }
+        easel = move had
+    }
+    let map = raster.Bitmap.new(0, 0)
+    if t.pixels.w > 0 {
+        map = t.pixels.clone()
+        easel.canvas = raster.Canvas.new(0, 0)
+    } else {
+        if t.fresh || easel.canvas.w != t.w || easel.canvas.h != t.h {
+            easel.canvas = raster.Canvas.new(t.w, t.h)
+            known = false
+        }
+        // The same round can come twice. What it says is done once.
+        if !known { t.tape.play(mut easel.canvas) }
+        map = easel.canvas.backing().to_owned()
+    }
+    easel.round = t.round
+    easel.key = key
+    s.stock_bytes += map.px.len()
+    s.stock.insert(key, move map)
+    s.easels.insert(t.id, move easel)
 }
 
 /// Work out what every strip shows, or only those with panes, after the wheel turned.

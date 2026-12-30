@@ -1,0 +1,767 @@
+--- a/pkg/engine/web/canvas_colors.blood
++++ b/pkg/engine/web/canvas_colors.blood
+@@ -37,7 +37,7 @@ priv fn cv_convert(mut b: raster.Bitmap, from: PredefinedColorSpace, to: Predefi
+ }
+ 
+ priv fn cv_srgb(c: Drawing) -> raster.Bitmap {
+-    let bm = c.surface.backing().to_owned()
++    let bm = cv_pixels(c)
+     cv_convert(mut bm,c.settings.color_space,.Srgb)
+     bm
+ }
+--- a/pkg/engine/web/canvas_context.blood
++++ b/pkg/engine/web/canvas_context.blood
+@@ -8,6 +8,8 @@ pub struct CanvasBook {
+     priv pictures: Map<u64, u32> = Map.new()
+     /// What `edits` was, plus one, when the picture was made.
+     priv shown: Map<u64, u32> = Map.new()
++    /// The last round of notes that the thread that draws was given.
++    priv told: Map<u64, u32> = Map.new()
+     /// How many pictures were made.
+     pub changes: u64 = 0
+     /// Files that scripts drew lately, decoded. An animation draws the same few every frame.
+@@ -68,6 +70,15 @@ priv struct Drawing {
+     edits: u64 = 0
+     tainted: bool = false
+     surface: raster.Canvas = raster.Canvas.new(0, 0)
++    /// Only note what is drawn, as long as nobody needs the pixels: canvas_notes.blood.
++    notes: bool = false
++    /// The notes from here on are news to the thread that draws, up to here they are in the last picture.
++    from: u64 = 0
++    upto: u64 = 0
++    round: u32 = 0
++    /// How many pictures got something since the canvas was empty.
++    rounds: u32 = 0
++    fresh: bool = true
+     state: Pen = Pen {}
+     stack: Vec<Pen> = []
+     layers: Vec<u64> = []
+@@ -169,7 +180,9 @@ pub fn HTMLCanvasElement_set_height(mut rt: js.Runtime, this: base.NodeId, x: u3
+ priv fn resize_cv(mut c: Drawing, w: u64, h: u64) {
+     c.surface = if w > 131072 || h > 131072 { raster.Canvas.new(0, 0) }
+         else if c.settings.color_type is .Float16 { raster.Canvas.new_float16(w.to_u32(), h.to_u32(), !c.settings.alpha) }
++        else if c.notes { raster.Canvas.noting(w.to_u32(), h.to_u32()) }
+         else { raster.Canvas.new(w.to_u32(), h.to_u32()) }
++    cv_forget_notes(mut c)
+     if !c.gl.is_empty() { c.gl[0].state.resize(c.surface.w,c.surface.h) }
+     c.tainted = false
+     c.stack.clear()
+@@ -225,6 +238,8 @@ pub fn HTMLCanvasElement_get_context(mut rt: js.Runtime, this: base.NodeId, name
+         return wrap(mut rt, r)
+     }
+     let ctx = Drawing { settings: settings.clone() }
++    ctx.notes = rt.host.tools.glass.on && !gl && !bitmap && !settings.will_read_frequently &&
++        settings.color_type is .Unorm8 && settings.color_space is .Srgb
+     if bitmap { ctx.settings.color_type = .Unorm8 }
+     let width = HTMLCanvasElement_width(rt.host.doc, this).to_u64()
+     let height = HTMLCanvasElement_height(rt.host.doc, this).to_u64()
+@@ -369,7 +384,14 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
+ 
+ /// Outside dispatch the document’s slots live in its idle runtime.
+ /// Read the owning realm directly instead of building a document-to-realm table.
+-priv fn cv_prepare(mut p: Page) {
++///
++/// `pixels`: for a picture that is drawn here, not by the thread that keeps the pixels of noted canvases.
++priv fn cv_prepare(mut p: Page, pixels: bool) {
++    if p.host.tools.glass.on && p.host.paint_cache.is_blank() {
++        // The thread that draws forgets all pictures with the next one.
++        p.host.canvases.told = Map.new()
++        p.host.canvases.shown = Map.new()
++    }
+     for k in p.host.canvases.nodes.keys_view() {
+         let doc = k >> 32
+         if doc != p.host.at && doc >= p.host.parked.len() { continue }
+@@ -378,12 +400,30 @@ priv fn cv_prepare(mut p: Page) {
+         let .Some(r) = p.host.canvases.nodes.lookup(k) else { continue }
+         let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
+         if realm >= p.runtimes.len_linear() { continue }
++        if cv(p.runtimes[realm], r).surface.is_noting() && (pixels || cv_overfull(cv(p.runtimes[realm], r))) {
++            edit_cv(mut p.runtimes[realm].host.slots, r) { mut c => cv_settle(mut c) }
++        }
+         // Copying a canvas that nobody drew on since costs as much as drawing it.
+         let edits = ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32()
+         let had = p.host.canvases.pictures.lookup(k)
+         if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { continue }
+         p.host.canvases.shown.insert(k, edits)
+         p.host.canvases.changes += 1
++        if cv(p.runtimes[realm], r).surface.is_noting() {
++            let id = match had { .Some(i) => i.to_u64(), .None => p.host.pictures.items.len() }
++            let known = p.host.canvases.told.lookup(id)
++            let taped: Option<paint.Taped> = .None
++            edit_cv(mut p.runtimes[realm].host.slots, r) { mut c => taped = .Some(cv_notes(mut c, id, known)) }
++            // That was no edit.
++            p.host.canvases.shown.insert(k, ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32())
++            if move taped is .Some(t) {
++                if had is .Some(i) && i < p.host.pictures.items.len() { p.host.pictures.retape(i, move t) } else {
++                    p.host.canvases.pictures.insert(k, p.host.pictures.items.len().to_u32())
++                    p.host.pictures.items.push(.Taped(move t))
++                }
++            }
++            continue
++        }
+         let map = cv_srgb(cv(p.runtimes[realm], r))
+         if had is .Some(i) && i < p.host.pictures.items.len() {
+             p.host.pictures.repaint(i, move map)
+@@ -426,6 +466,7 @@ pub fn CanvasState_begin_layer(mut rt: js.Runtime, this: Ref, options: CanvasLay
+     let pixels = cv(rt,this).surface.w.to_u64()*cv(rt,this).surface.h.to_u64()
+     if n >= 64 || pixels*(n+1) > 67108864 || cv(rt,this).stack.len() >= 4096 { fail rt.range_error("Canvas layer limit") }
+     edit_cv(mut rt.host.slots,this) { mut c =>
++        cv_settle(mut c)
+         c.stack.push(c.state.clone())
+         c.layers.push(c.stack.len())
+         let filters = extra.clone()
+--- a/pkg/engine/web/canvas_draw.blood
++++ b/pkg/engine/web/canvas_draw.blood
+@@ -187,6 +187,7 @@ priv fn cv_draw_ink(mut rt: js.Runtime, r: Ref, path: raster.Path, rule: raster.
+         cv_gradient(rt.host.slots.canvas_gradient.at[obj.ix],cv(rt,r).state.alpha,space)
+     } else { raster.Source.Solid(color) }
+     edit_cv(mut rt.host.slots, r) { mut c =>
++        if strikes.is_some() || c.surface.tape().len() > MOST_NOTES { cv_settle(mut c) }
+         let n = cv_passes(c.state)
+         for i in 0..n {
+             // For a solid on the float surface the rasterizer needs coverage,
+@@ -235,6 +236,10 @@ pub fn CanvasRect_clear_rect(mut rt: js.Runtime, this: Ref, x: f64, y: f64, w: f
+     let p = raster.Path.new()
+     p.rect(r)
+     edit_cv(mut rt.host.slots, this) { mut c =>
+-        c.surface.fill(p, .NonZero, .Solid(if c.settings.alpha { base.TRANSPARENT } else { base.BLACK }), .Copy)
++        let blank = c.surface.wipe(r)
++        if blank { cv_forget_notes(mut c) }
++        if !blank || !c.settings.alpha {
++            c.surface.fill(p, .NonZero, .Solid(if c.settings.alpha { base.TRANSPARENT } else { base.BLACK }), .Copy)
++        }
+     }
+ }
+--- a/pkg/engine/web/canvas_effects.blood
++++ b/pkg/engine/web/canvas_effects.blood
+@@ -97,6 +97,7 @@ priv fn cv_filters(mut rt: js.Runtime, this: Ref, value: str) -> Option<Vec<rast
+ 
+ priv fn cv_opaque(mut c: Drawing) {
+     if c.layers.is_empty() && !c.settings.alpha && c.state.blend is .Copy | .SrcIn | .SrcOut | .DstIn | .DstAtop | .DstOut | .Xor {
++        cv_settle(mut c)
+         c.surface.edit_channels { mut px, mut fp =>
+             for i in 0..(px.len()/4) { px[i*4+3] = 255 }
+             // The byte preview had to clamp premultiplied channels to
+--- a/pkg/engine/web/canvas_images.blood
++++ b/pkg/engine/web/canvas_images.blood
+@@ -30,7 +30,7 @@ priv fn cv_sample(p: Pen) -> raster.Sampling {
+ }
+ 
+ priv fn cv_snapshot(c: Drawing) -> ImageBitmap {
+-    ImageBitmap { bm: c.surface.backing().to_owned(), space:c.settings.color_space, tainted: c.tainted, open_layers: !c.layers.is_empty() }
++    ImageBitmap { bm: cv_pixels(c), space:c.settings.color_space, tainted: c.tainted, open_layers: !c.layers.is_empty() }
+ }
+ 
+ priv fn cv_element(rt: js.Runtime, n: base.NodeId) -> ImageBitmap {
+@@ -50,7 +50,10 @@ priv fn cv_source(mut rt: js.Runtime, value: js.Value, extended: bool) -> ImageB
+     let r = unwrap(rt,value)
+     let id = Handle { ix:r.ix }
+     let out = ImageBitmap {}
+-    if r.cls == CLS_HTML_CANVAS_ELEMENT { out = cv_element(rt,r.as_node()) }
++    if r.cls == CLS_HTML_CANVAS_ELEMENT {
++        if rt.host.canvases.nodes.lookup(cv_key(rt.host,r.as_node())) is .Some(own) { cv_direct(mut rt,own) }
++        out = cv_element(rt,r.as_node())
++    }
+     else if r.cls == CLS_OFFSCREEN_CANVAS { out = cv_offscreen(rt,id) }
+     else if r.cls == CLS_IMAGE_BITMAP { out = rt.host.slots.image_bitmap.at[r.ix].clone() }
+     else if r.cls == CLS_IMAGE_DATA && extended {
+@@ -99,6 +102,7 @@ pub fn CanvasPattern_set_transform(mut rt: js.Runtime, this: Handle, init: DOMMa
+ 
+ priv fn cv_pattern(mut c: Drawing, pat: CanvasPattern, path: raster.Path, rule: raster.FillRule, stroke: bool, strikes: Option<view CvStrikes>) {
+     c.edits += 1
++    cv_settle(mut c)
+     let q = cv_sample(c.state)
+     let alpha = c.state.alpha.to_f32()
+     let n = cv_passes(c.state)
+@@ -123,6 +127,7 @@ priv fn cv_image_rect(b: raster.Bitmap) -> base.Rect { base.Rect { x:0.0,y:0.0,w
+ priv fn cv_image(mut rt: js.Runtime, r: Ref, b: ImageBitmap, src: base.Rect, dst: base.Rect) {
+     if src.is_empty() || dst.is_empty() || b.bm.w == 0 || raster.invert(cv(rt,r).surface.transform()).is_none() { return }
+     edit_cv(mut rt.host.slots,r) { mut c =>
++        cv_settle(mut c)
+         let n = cv_passes(c.state)
+         for i in 0..n {
+             let layer = cv_layer(mut c.surface,c.state,i+1 < n)
+--- /dev/null
++++ b/pkg/engine/web/canvas_notes.blood
+@@ -0,0 +1,63 @@
++/// Canvases whose drawing is only noted here. The thread that draws the page keeps their pixels, and gets with every
++/// picture what was drawn since the last one. A script that wants pixels, or draws something that needs them, gets them:
++/// all notes are played, and from then on such a canvas is drawn on at once.
++namespace web
++
++/// A canvas that is drawn on again and again but never cleared has too many notes some day.
++priv const MANY_NOTES: u64 = 2_000
++priv const MANY_ROUNDS: u32 = 30
++priv const MOST_NOTES: u64 = 80_000
++
++/// The canvas is empty now.
++priv fn cv_forget_notes(mut c: Drawing) {
++    c.from = 0
++    c.upto = 0
++    c.fresh = true
++    c.rounds = 0
++    // What the last picture had counts no more, even if it is on its way.
++    c.round = c.round.wrapping_add(1)
++}
++
++/// The canvas with its pixels.
++priv fn cv_played(c: Drawing) -> raster.Canvas {
++    let out = raster.Canvas.new(c.surface.w, c.surface.h)
++    c.surface.tape().play(mut out)
++    out
++}
++
++/// Draw on real pixels from now on.
++priv fn cv_settle(mut c: Drawing) {
++    c.notes = false
++    if !c.surface.is_noting() { return }
++    let out = cv_played(c)
++    c.surface = move out
++    cv_forget_notes(mut c)
++}
++priv fn cv_direct(mut rt: js.Runtime, r: Ref) {
++    if cv(rt, r).surface.is_noting() { edit_cv(mut rt.host.slots, r) { mut c => cv_settle(mut c) } }
++}
++
++priv fn cv_pixels(c: Drawing) -> raster.Bitmap {
++    if c.surface.is_noting() { return cv_played(c).backing().to_owned() }
++    c.surface.backing().to_owned()
++}
++
++/// What the thread that draws has to do for a new picture. `known`: the last round of this canvas that it was given.
++priv fn cv_notes(mut c: Drawing, id: u64, known: Option<u32>) -> paint.Taped {
++    if known.is_none() { c.from = 0; c.fresh = true }
++    else if known == .Some(c.round) { c.from = c.upto; c.fresh = false; c.rounds += 1 }
++    c.upto = c.surface.tape().len()
++    c.round = c.round.wrapping_add(1)
++    paint.Taped { id, round: c.round, w: c.surface.w, h: c.surface.h, fresh: c.fresh, tape: c.surface.tape().since(c.from), pixels: raster.Bitmap.new(0, 0) }
++}
++priv fn cv_overfull(c: Drawing) -> bool {
++    let n = c.surface.tape().len()
++    n > MOST_NOTES || n > MANY_NOTES && c.rounds > MANY_ROUNDS
++}
++
++/// The thread that draws gets these now.
++fn cv_told(mut h: Host, film: paint.Film) {
++    for part in film.parts {
++        for c in part.cargo { if c.1 is .Taped(t) { h.canvases.told.insert(t.id, t.round) } }
++    }
++}
+--- /dev/null
++++ b/pkg/engine/web/canvas_notes_tests.blood
+@@ -0,0 +1,65 @@
++namespace web
++
++priv const NOTED_SCENE: str = """
++    canvas.width = 60; canvas.height = 40;
++    const g = canvas.getContext('2d');
++    const steps = [
++        () => { g.fillStyle = 'red'; g.fillRect(3, 4, 30, 9.5); },
++        () => { g.save(); g.translate(5, 3); g.rotate(0.3); g.strokeStyle = 'rgba(0,80,200,.6)'; g.lineWidth = 3; g.strokeRect(2, 2, 30, 12); },
++        () => { g.beginPath(); g.arc(20, 15, 11, 0, 5); g.clip(); g.fillStyle = 'lime'; g.fillRect(0, 0, 60, 40); g.restore(); },
++        () => { const l = g.createLinearGradient(0, 0, 60, 0); l.addColorStop(0, 'black'); l.addColorStop(1, 'gold'); g.fillStyle = l; g.fillRect(0, 25, 60, 9); },
++        () => { g.shadowColor = 'blue'; g.shadowBlur = 4; g.shadowOffsetX = 3; g.fillRect(35, 5, 12, 12); g.shadowColor = 'transparent'; },
++        () => { g.globalAlpha = 0.5; g.globalCompositeOperation = 'multiply'; g.fillStyle = '#48c'; g.fillRect(10, 0, 9, 40); },
++        () => { g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(12, 6, 20, 5); },
++        () => { g.filter = 'blur(2px)'; g.fillRect(40, 20, 8, 8); g.filter = 'none'; },
++        () => { g.setLineDash([4, 2]); g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(20, 40, 40, -10, 60, 40); g.stroke(); },
++        () => { g.save(); g.clearRect(0, 0, 60, 40); g.fillRect(1, 1, 5, 5); g.restore(); },
++        () => { g.clearRect(0, 0, 60, 40); g.scale(2, 2); g.fillRect(1, 1, 5, 5); },
++        () => { g.clearRect(0, 0, 30, 20); g.fillRect(2, 2, 5, 5); g.setTransform(1, 0, 0, 1, 0, 0); },
++        () => { canvas.width = 50; g.fillStyle = 'teal'; g.fillRect(4, 4, 30, 30); },
++        () => { g.reset(); g.fillRect(6, 6, 9, 9); },
++    ];
++    const all = () => { const c = canvas.getContext('2d'); return c.getImageData(0, 0, canvas.width, canvas.height).data.join(); };
++"""
++
++priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw } {
++    let rt = js.Runtime.new()?
++    defer rt.close()
++    rt.host.tools.glass.on = noted
++    let _ = canvas_test_element(mut rt)
++    let _ = rt.eval_script(NOTED_SCENE, "scene")?
++    let v = rt.eval_script("for (let i = 0; i < $steps; i++) steps[i](); all()", "steps")?
++    rt.to_str(v)?
++}
++
++test "a canvas that is only noted reads back like one that is drawn on" {
++    for n in 1u64..15 { assert noted_after(true, n)? == noted_after(false, n)? }
++}
++
++test "the thread that draws gets every step once, whichever pictures it was given" {
++    for skip in 1u64..5 {
++        let rt = js.Runtime.new()?
++        defer rt.close()
++        rt.host.tools.glass.on = true
++        let _ = canvas_test_element(mut rt)
++        let _ = rt.eval_script(NOTED_SCENE, "scene")?
++        let far = raster.Canvas.new(0, 0)
++        let known: Option<u32> = .None
++        for i in 0u64..14 {
++            let _ = rt.eval_script("steps[$i]()", "step")?
++            let r = Ref { cls: CLS_CANVAS_RENDERING_CONTEXT2_D, ix: 0 }
++            let r = rt.host.canvases.nodes.lookup(rt.host.canvases.nodes.keys_view()[0]) ?? r
++            assert cv(rt, r).surface.is_noting()
++            let taped: Option<paint.Taped> = .None
++            edit_cv(mut rt.host.slots, r) { mut c => taped = .Some(cv_notes(mut c, 7, known)) }
++            // Not every picture is shown.
++            if i % skip != 0 { continue }
++            if move taped is .Some(t) {
++                if t.fresh || known.is_none() { far = raster.Canvas.new(t.w, t.h) }
++                t.tape.play(mut far)
++                known = .Some(t.round)
++                assert far.backing().px == cv_pixels(cv(rt, r)).px
++            }
++        }
++    }
++}
+--- a/pkg/engine/web/canvas_pixels.blood
++++ b/pkg/engine/web/canvas_pixels.blood
+@@ -132,6 +132,7 @@ pub fn CanvasImageData_get_image_data(mut rt: js.Runtime, this: Ref, sx: i32, sy
+     if cv(rt,this).tainted { fail dom_error(mut rt, "SecurityError", "The canvas has been tainted by cross-origin data.") }
+     if sw == 0 || sh == 0 { fail dom_error(mut rt, "IndexSizeError", "The source ${if sw == 0 { "width" } else { "height" }} is 0.") }
+     let data = CanvasImageData_create_image_data(mut rt, this, sw, sh, options)?
++    cv_direct(mut rt, this)
+     let .Some(s) = js.pixel_span(rt, ImageData_data(rt, data)) else { fail cv_error(mut rt, "InvalidStateError") }
+     let x = sx.to_i64() + std.num.min(sw.to_i64(), 0)
+     let y = sy.to_i64() + std.num.min(sh.to_i64(), 0)
+@@ -195,6 +196,7 @@ priv fn cv_put(mut rt: js.Runtime, r: Ref, data: Handle, dx: i32, dy: i32, rect:
+     let from = ImageData_color_space(rt,data)
+     let w = ImageData_width(rt, data).to_i64()
+     let h = ImageData_height(rt, data).to_i64()
++    cv_direct(mut rt, r)
+     let bytes: [u8] = rt.buffers[s.index][s.off..s.off + s.bytes]
+     edit_cv(mut rt.host.slots, r) { mut c =>
+         cv_upload(mut c.surface, !c.settings.alpha, bytes, s.half, from, c.settings.color_space, w, h, dx.to_i64(), dy.to_i64(), rect)
+--- a/pkg/engine/web/film.blood
++++ b/pkg/engine/web/film.blood
+@@ -182,5 +182,6 @@ pub fn Host.show_page(mut h: Host, jump: bool, ahead: f32) {
+     h.tools.glass.waiting = true
+     h.tools.glass.from = from
+     h.tools.glass.to = to
++    cv_told(mut h, film)
+     h.tools.order(.Show(Act { film: move film, left, top, w, h: rows.to_u32(), from, to, at, length, jump, free, areas: move areas, us }))
+ }
+--- a/pkg/engine/web/page.blood
++++ b/pkg/engine/web/page.blood
+@@ -594,7 +594,7 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
+         fail LoadError { kind: .Unsupported, message: "the picture would be ${clip.w.to_u32()} by ${clip.h.to_u32()} CSS px, too big" }
+     }
+     snapshot_ranges(mut p)
+-    cv_prepare(mut p)
++    cv_prepare(mut p, true)
+     clip
+ }
+ 
+--- a/pkg/engine/web/page_render.blood
++++ b/pkg/engine/web/page_render.blood
+@@ -846,7 +846,7 @@ pub fn Page.present(mut p: Page) -> bool {
+         for x in before { if p.host.parked[x.0].view.size != x.1 && p.host.parked[x.0].view.phase is .Complete { resized.push(x.0) } }
+     }
+     p.host.enter(back)
+-    cv_prepare(mut p)
++    cv_prepare(mut p, !p.host.tools.glass.on)
+     // Pictures and fonts that only styles name are asked for once something would show them.
+     if p.host.view.phase is .Interactive | .Complete { let _ = p.host.start_late_loads() }
+     p.host.enter(back)
+--- a/pkg/paint/images.blood
++++ b/pkg/paint/images.blood
+@@ -4,6 +4,8 @@ namespace paint
+ pub enum Picture {
+     /// Already premultiplied pixels: a canvas, a frame, a video still. Its natural size is its size.
+     Pixels(raster.Bitmap)
++    /// A canvas that only another thread has the pixels of. It can't be shown here.
++    Taped(Taped)
+     /// A file whose header was read. It's decoded the first time something paints it.
+     Encoded(Encoded)
+     /// An SVG image: its own document, painted at the size it's used.
+@@ -11,6 +13,18 @@ pub enum Picture {
+     Broken
+ }
+ 
++/// What was drawn on canvas `id`, the number of its picture, since the round before, or since it was empty (`fresh`).
++/// Or all its `pixels`, if there are any: then they replace those of the round before.
++pub struct Taped {
++    pub id: u64
++    pub round: u32
++    pub w: u32
++    pub h: u32
++    pub fresh: bool
++    pub tape: raster.Tape
++    pub pixels: raster.Bitmap
++}
++
+ /// An image file and what its header says. `w` and `h` are the size after EXIF orientation.
+ pub struct Encoded {
+     pub bytes: Vec<u8>
+@@ -79,6 +93,7 @@ pub fn Images.find(im: Images, url: str) -> Option<u32> {
+ pub fn Picture.natural(p: Picture) -> layout.Replaced {
+     match p {
+         .Pixels(b) => sized(b.w, b.h)
++        .Taped(t) => sized(t.w, t.h)
+         .Encoded(e) => sized(e.w, e.h)
+         .Vector(d) => if stretches(d, svg_root(d)) { sized(0, 0) } else { svg_natural(d, svg_root(d)) }
+         .Broken => layout.Replaced { w: 0.0, h: 0.0, ratio: 0.0 }
+@@ -346,6 +361,11 @@ priv fn tiff_int(t: [u8], at: u64, len: u64, little: bool) -> u64 {
+     v
+ }
+ 
++pub fn Images.retape(mut im: Images, ix: u32, move t: Taped) {
++    im.items[ix] = .Taped(move t)
++    im.touch(ix)
++}
++
+ /// Item `ix` shows these pixels from now on.
+ pub fn Images.repaint(mut im: Images, ix: u32, move bm: raster.Bitmap) {
+     im.items[ix] = .Pixels(move bm)
+--- a/pkg/paint/picture.blood
++++ b/pkg/paint/picture.blood
+@@ -21,7 +21,7 @@ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix:
+             paint_vector(mut p, mut db, images, ix, d, dst, part)
+             if alpha < 1.0 { p.c.pop_layer() }
+         }
+-        .Broken => {}
++        .Broken | .Taped(_) => {}
+     }
+ }
+ 
+@@ -323,7 +323,7 @@ pub fn picture_bitmap(mut db: fonts.FontDb, images: Images, ix: u32) -> Option<r
+     match images.items[ix] {
+         .Pixels(b) => return .Some(b.clone())
+         .Encoded(e) => return e.decode(e.w.to_f32(), e.h.to_f32())
+-        .Broken => return .None
++        .Broken | .Taped(_) => return .None
+         .Vector(_) => {}
+     }
+     let size = images.items[ix].natural()
+--- a/pkg/paint/reel.blood
++++ b/pkg/paint/reel.blood
+@@ -43,7 +43,7 @@ const FAR_ROW: f32 = 1_000_000_000.0
+ pub struct Use { pub key: u64, pub w: f32, pub h: f32 }
+ 
+ /// A picture on its way to the threads that draw.
+-pub enum Cargo { Pixels(raster.Bitmap), File(Encoded) }
++pub enum Cargo { Pixels(raster.Bitmap), File(Encoded), Taped(Taped) }
+ 
+ pub struct Reel {
+     priv steps: Vec<Step> = []
+@@ -621,7 +621,15 @@ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
+     match images.items[ix] {
+         .Pixels(bm) => {
+             let key = stir(stir(p.cache.salt ^ 52, ix.to_u64()), (images.stamps.lookup(ix) ?? 0).to_u64())
+-            if !has_sent(p.cache, key) { send(mut p, key, .Pixels(bm.clone())) }
++            if !has_sent(p.cache, key) {
++                let round = images.stamps.lookup(ix) ?? 0
++                send(mut p, key, .Taped(Taped { id: ix.to_u64(), round, w: bm.w, h: bm.h, fresh: true, tape: raster.Tape.new(), pixels: bm.clone() }))
++            }
++            .Some(key)
++        }
++        .Taped(t) => {
++            let key = stir(stir(p.cache.salt ^ 54, t.id), t.round.to_u64())
++            if !has_sent(p.cache, key) { send(mut p, key, .Taped(t.clone())) }
+             .Some(key)
+         }
+         .Encoded(e) => {
+--- a/pkg/paint/render.blood
++++ b/pkg/paint/render.blood
+@@ -28,6 +28,9 @@ pub struct Cache {
+ 
+ pub fn Cache.new() -> Cache { Cache { glyphs: new_glyphs(), decoded: Map.new() } }
+ 
++/// Nothing was handed over to the threads that draw, or all of that counts no more.
++pub fn Cache.is_blank(c: Cache) -> bool { c.salt == 0 }
++
+ /// Layout can change without a new document version, as when an image or font arrives.
+ pub fn Cache.forget_scene(mut c: Cache) {
+     c.cached_scene = .None
+--- a/pkg/paint/render_tests.blood
++++ b/pkg/paint/render_tests.blood
+@@ -90,6 +90,11 @@ priv fn strips_differ(reel: Reel, whole: raster.Bitmap, high: u32) -> u32 {
+         let key = reel.cargo[i].0
+         match reel.cargo[i].1 {
+             .Pixels(b) => stock.insert(key, b.clone())
++            .Taped(t) => {
++                let c = raster.Canvas.new(t.w, t.h)
++                t.tape.play(mut c)
++                stock.insert(key, if t.pixels.w > 0 { t.pixels.clone() } else { c.backing().to_owned() })
++            }
+             .File(e) => {
+                 for u in reel.uses { if u.key == key { stock.insert(key, e.decode(u.w, u.h) ?? raster.Bitmap { w: 0, h: 0, px: [] }) } }
+             }
+--- a/pkg/raster/canvas.blood
++++ b/pkg/raster/canvas.blood
+@@ -33,6 +33,10 @@ pub struct Canvas {
+     priv most: u64 = 0xffff_ffff_ffff_ffff
+     priv scan: Scan
+     priv line: Vec<u8>
++    /// Without pixels: what is drawn goes on `tape` (tape.blood), and `open` counts its open layers.
++    priv notes: bool = false
++    priv open: u32 = 0
++    priv tape: Tape = Tape {}
+ }
+ 
+ @derive(Copy)
+@@ -133,11 +137,13 @@ fn Canvas.touch(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) {
+ }
+ 
+ pub fn Canvas.save(mut c: Canvas) {
++    if c.notes { c.note(.Save) }
+     c.states.push(State { m: c.m, clip: c.clip, masks: c.masks.len() })
+ }
+ 
+ /// Does nothing without a matching `save` in the current layer.
+ pub fn Canvas.restore(mut c: Canvas) {
++    if c.notes { c.note(.Restore) }
+     let floor = if c.layers.len() > 0 { c.layers[c.layers.len() - 1].states } else { 0 }
+     if c.states.len() <= floor { return }
+     c.pop_state()
+@@ -152,9 +158,12 @@ fn Canvas.pop_state(mut c: Canvas) {
+     c.masks.truncate(s.masks)
+ }
+ 
+-pub fn Canvas.concat(mut c: Canvas, m: base.Affine) { c.m = c.m.mul(m) }
++pub fn Canvas.concat(mut c: Canvas, m: base.Affine) { c.set_transform(c.m.mul(m)) }
+ 
+-pub fn Canvas.set_transform(mut c: Canvas, m: base.Affine) { c.m = m }
++pub fn Canvas.set_transform(mut c: Canvas, m: base.Affine) {
++    c.m = m
++    if c.notes { c.note_place() }
++}
+ 
+ pub fn Canvas.transform(c: Canvas) -> base.Affine { c.m }
+ 
+@@ -178,7 +187,7 @@ fn upright(m: base.Affine, r: base.Rect) -> Option<Box> {
+ }
+ 
+ pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
+-    if upright(c.m, r) is .Some(b) {
++    if !c.notes && upright(c.m, r) is .Some(b) {
+         c.clip.cut(b.x0, b.y0, b.x1, b.y1)
+         return
+     }
+@@ -188,6 +197,12 @@ pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
+ }
+ 
+ pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) {
++    if c.notes {
++        c.note(.Clip(p.clone(), rule))
++        // Only that there is one matters here.
++        c.clip.x1 = c.clip.x0
++        return
++    }
+     if path_box(p) is .Some(r) && upright(c.m, r) is .Some(b) {
+         c.clip.cut(b.x0, b.y0, b.x1, b.y1)
+         return
+@@ -277,6 +292,7 @@ fn path_box(p: Path) -> Option<base.Rect> {
+ 
+ pub fn Canvas.fill_rect(mut c: Canvas, r: base.Rect, color: base.Color) {
+     if color.a == 0 { return }
++    if c.notes { c.note(.Rect(r, color)); return }
+     let px = premul(color)
+     if upright(c.m, r) is .Some(b) {
+         if c.half.is_empty() && c.clip.mask == NO_MASK && !c.clip.soft && is_whole(b.x0) && is_whole(b.y0) && is_whole(b.x1) && is_whole(b.y1) {
+@@ -315,11 +331,13 @@ fn row_of(mut bm: Bitmap, ox: i32, oy: i32, x0: i32, x1: i32, y: i32) -> [u8] {
+ pub fn Canvas.bound_work(mut c: Canvas) { c.most = 4_000_000_000 + 400 * c.w.to_u64() * c.h.to_u64() }
+ 
+ fn Canvas.afford(mut c: Canvas, w: u32, h: u32, each: u64) -> bool {
++    if c.notes { return false }
+     c.work += w.to_u64() * h.to_u64() * each
+     c.work <= c.most
+ }
+ 
+ pub fn Canvas.fill(mut c: Canvas, p: Path, rule: FillRule, s: Source, blend: Blend) {
++    if c.notes { c.note(.Fill(p.clone(), rule, s.clone(), blend)); return }
+     let ink = Ink { sh: shader(s, c.m), tex: Texture {}, alpha: 255, blend }
+     c.fill_ink(p, c.m, rule, ink, no_image())
+ }
+@@ -565,6 +583,7 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
+ /// The current transform and clip still apply inside, and `save`/`restore` must balance there.
+ /// A discarded layer still scopes state but has no pixels to draw on or composite.
+ pub fn Canvas.push_layer(mut c: Canvas, alpha: f32, blend: Blend, move filters: Vec<Filter>, discard: bool = false) {
++    if c.notes { c.open += 1; c.note(.Layer(alpha, blend, move filters, discard)); return }
+     c.save()
+     let r = c.clip
+     if discard { r.x1 = r.x0 }
+@@ -617,6 +636,7 @@ pub fn Canvas.pop_layer(mut c: Canvas) { c.pop_tinted_layer(.None) }
+ /// For an unbounded Canvas 2D operator the layer is an alpha mask; tint it
+ /// only when applying the operator across the destination clip.
+ pub fn Canvas.pop_tinted_layer(mut c: Canvas, tint: Option<[f32;4]>) {
++    if c.notes { if c.open != 0 { c.open -= 1; c.note(.EndLayer) }; return }
+     let .Some(l) = c.layers.try_pop() else { return }
+     while c.states.len() > l.states { c.pop_state() }
+     c.pop_state()
+--- a/pkg/raster/stroke.blood
++++ b/pkg/raster/stroke.blood
+@@ -451,6 +451,7 @@ fn stretch(m: base.Affine) -> f32 { max32((m.a * m.a + m.b * m.b).sqrt(), (m.c *
+ 
+ /// A width of 0 draws the thinnest line that's solid: one device pixel, however it's scaled.
+ pub fn Canvas.stroke(mut c: Canvas, p: Path, st: Stroke, s: Source, blend: Blend) {
++    if c.notes { c.note(.Stroke(p.clone(), st.clone(), s.clone(), blend)); return }
+     if c.clip.is_empty() { return }
+     let ink = Ink { sh: shader(s, c.m), tex: Texture {}, alpha: 255, blend }
+     if st.width == 0.0 {
+--- /dev/null
++++ b/pkg/raster/tape.blood
+@@ -0,0 +1,74 @@
++/// Drawing for later: a canvas can note what is drawn on it, and another thread draws that on one with pixels.
++namespace raster
++
++priv enum Tap {
++    Save, Restore
++    Place(base.Affine)
++    Clip(Path, FillRule)
++    Rect(base.Rect, base.Color)
++    Fill(Path, FillRule, Source, Blend)
++    Stroke(Path, Stroke, Source, Blend)
++    Layer(f32, Blend, Vec<Filter>, bool)
++    EndLayer
++}
++
++pub struct Tape { priv steps: Vec<Tap> = [] }
++
++pub fn Tape.new() -> Tape { Tape {} }
++pub fn Tape.len(t: Tape) -> u64 { t.steps.len() }
++
++/// The steps from `from` on.
++pub fn Tape.since(t: Tape, from: u64) -> Tape {
++    let out = Tape {}
++    for i in from..t.steps.len() { out.steps.push(t.steps[i].clone()) }
++    out
++}
++
++/// Draw it. What was left open, saved or clipped stays so for the tape that follows.
++pub fn Tape.play(t: Tape, mut c: Canvas) {
++    for s in t.steps {
++        match s {
++            .Save => c.save()
++            .Restore => c.restore()
++            .Place(m) => c.set_transform(m)
++            .Clip(p, rule) => c.clip_path(p, rule)
++            .Rect(r, color) => c.fill_rect(r, color)
++            .Fill(p, rule, source, blend) => c.fill(p, rule, source, blend)
++            .Stroke(p, st, source, blend) => c.stroke(p, st, source, blend)
++            .Layer(alpha, blend, filters, discard) => c.push_layer(alpha, blend, filters.clone(), discard)
++            .EndLayer => c.pop_layer()
++        }
++    }
++}
++
++/// A canvas without pixels. It notes shapes, layers, clips and transforms on its tape. The rest draws nothing on it.
++pub fn Canvas.noting(w: u32, h: u32) -> Canvas {
++    let c = Canvas.over(no_image())
++    if !fits(w, h) { return c }
++    c.w = w
++    c.h = h
++    c.clip = Clip { x0: 0, y0: 0, x1: w.to_i32(), y1: h.to_i32() }
++    c.notes = true
++    c
++}
++pub fn Canvas.is_noting(c: Canvas) -> bool { c.notes }
++pub fn Canvas.tape(c: Canvas) -> view Tape { c.tape }
++
++fn Canvas.note(mut c: Canvas, move s: Tap) { c.tape.steps.push(move s) }
++fn Canvas.note_place(mut c: Canvas) {
++    let n = c.tape.steps.len()
++    // Of several in a row only the last one counts.
++    if n > 0 && c.tape.steps[n - 1] is .Place(_) { c.tape.steps[n - 1] = .Place(c.m) } else { c.note(.Place(c.m)) }
++}
++
++/// Clear all of a canvas that notes: nothing before matters any more. False if `r` isn't all of it, or if something is
++/// saved or clipped.
++pub fn Canvas.wipe(mut c: Canvas, r: base.Rect) -> bool {
++    if !c.notes || !c.states.is_empty() || c.open != 0 { return false }
++    if c.clip.x0 != 0 || c.clip.y0 != 0 || c.clip.x1 != c.w.to_i32() || c.clip.y1 != c.h.to_i32() { return false }
++    let .Some(b) = upright(c.m, r) else { return false }
++    if b.x0 > 0.0 || b.y0 > 0.0 || b.x1 < c.w.to_f32() || b.y1 < c.h.to_f32() { return false }
++    c.tape.steps.clear()
++    if c.m != base.IDENTITY { c.note(.Place(c.m)) }
++    true
++}
+--- /dev/null
++++ b/pkg/raster/tape_tests.blood
+@@ -0,0 +1,85 @@
++namespace raster
++
++priv fn toss(mut x: u64, n: u64) -> u64 {
++    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
++    (x >> 33) % n
++}
++priv fn some_path(mut x: u64) -> Path {
++    let p = Path.new()
++    let at = (toss(mut x, 80).to_f32(), toss(mut x, 60).to_f32())
++    p.move_to(at.0, at.1)
++    for _k in 0..2 + toss(mut x, 4) { p.line_to(toss(mut x, 90).to_f32() - 5.0, toss(mut x, 70).to_f32() - 5.0) }
++    if toss(mut x, 3) == 0 { p = Path.new(); p.rect(base.Rect { x: at.0, y: at.1, w: 20.0, h: 9.5 }) }
++    p
++}
++priv fn some_color(mut x: u64) -> base.Color {
++    base.Color { r: toss(mut x, 256).to_u8(), g: toss(mut x, 256).to_u8(), b: toss(mut x, 256).to_u8(), a: [255u8, 128, 0, 40][toss(mut x, 4)] }
++}
++/// The same for any canvas, as long as `x` is.
++priv fn scribble(mut c: Canvas, mut x: u64, steps: u64) {
++    let saved: u64 = 0
++    for _k in 0..steps {
++        match toss(mut x, 14) {
++            0 => { c.save(); saved += 1 }
++            1 => if saved > 0 { c.restore(); saved -= 1 }
++            2 => c.set_transform(base.Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: toss(mut x, 9).to_f32(), f: 0.5 })
++            3 => c.concat(base.Affine { a: 0.9, b: 0.1, c: 0.0, d: 1.1, e: 0.0, f: 0.0 })
++            4 => if saved > 0 { c.clip_path(some_path(mut x), .NonZero) }
++            5 => c.clip_rect(base.Rect { x: 0.0, y: 0.0, w: 60.0 + toss(mut x, 40).to_f32(), h: 90.0 })
++            6 => c.fill_rect(base.Rect { x: 3.0, y: 4.5, w: 30.0, h: 11.0 }, some_color(mut x))
++            7 => {
++                c.push_layer(0.5, .SrcOver, if toss(mut x, 2) == 0 { [] } else { [Filter.Blur { x: 1.5, y: 1.5 }] })
++                c.fill(some_path(mut x), .EvenOdd, .Solid(some_color(mut x)), .SrcOver)
++                c.pop_layer()
++            }
++            8 | 9 | 10 => {
++                let blend: Blend = [Blend.SrcOver, .Copy, .Multiply, .Xor][toss(mut x, 4)]
++                c.fill(some_path(mut x), .NonZero, .Solid(some_color(mut x)), blend)
++            }
++            _ => c.stroke(some_path(mut x), Stroke { width: 0.5 + toss(mut x, 5).to_f32() }, .Solid(some_color(mut x)), .SrcOver)
++        }
++    }
++}
++
++test "what a canvas noted looks like what is drawn at once, in one go or in parts" (seed: u64) {
++    let x = seed + 7
++    let steps = 1 + toss(mut x, 40)
++    let direct = Canvas.new(80, 60)
++    let a = x
++    scribble(mut direct, mut a, steps)
++    let noted = Canvas.noting(80, 60)
++    let b = x
++    scribble(mut noted, mut b, steps)
++    assert a == b && noted.is_noting() && noted.pixels().px.is_empty() && noted.transform() == direct.transform()
++    let one = Canvas.new(80, 60)
++    noted.tape().play(mut one)
++    assert one.backing().px == direct.backing().px
++    let two = Canvas.new(80, 60)
++    let half = noted.tape().len() / 2
++    let first = Canvas.noting(80, 60)
++    let c = x
++    scribble(mut first, mut c, steps)
++    let rest = first.tape().since(half)
++    let all = first.tape().since(0)
++    all.steps.truncate(half)
++    all.play(mut two)
++    rest.play(mut two)
++    assert two.backing().px == direct.backing().px
++    assert two.transform() == direct.transform()
++}
++
++test "clearing all of a canvas forgets what was noted, unless it is clipped or something is saved" {
++    let all = base.Rect { x: 0.0, y: 0.0, w: 80.0, h: 60.0 }
++    let c = Canvas.noting(80, 60)
++    c.fill_rect(all, base.BLACK)
++    assert !c.wipe(base.Rect { w: 79.0, ..all }) && c.tape().len() == 1
++    c.save()
++    assert !c.wipe(all)
++    c.restore()
++    assert c.wipe(all) && c.tape().len() == 0
++    c.set_transform(base.Affine { a: 2.0, b: 0.0, c: 0.0, d: 2.0, e: 0.0, f: 0.0 })
++    c.fill_rect(all, base.BLACK)
++    assert c.wipe(base.Rect { w: 40.0, h: 30.0, ..all }) && c.tape().len() == 1
++    c.clip_rect(base.Rect { w: 10.0, ..all })
++    assert !c.wipe(all)
++}

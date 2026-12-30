@@ -18,6 +18,7 @@ jobs:
       matrix:
         include:
           - { name: as-is, edit: "true" }
+          - { name: canvas, edit: "true", tests: "pkg/engine/web/canvas_notes_tests.blood pkg/engine/web/canvas_tests.blood pkg/engine/web/canvas_layer_tests.blood pkg/engine/web/canvas_path_tests.blood" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,5 +46,10 @@ jobs:
       - name: Check
         run: |
           blood pkg fetch
+          if [ -n "${{ matrix.tests }}" ]; then
+            set -o pipefail
+            for t in ${{ matrix.tests }}; do blood test --timeout 300 $t 2>&1 | tail -40 | cut -c1-300 || bad=1; done
+            exit ${bad:-0}
+          fi
           blood check livepage --all-errors 2>&1 | tee all.txt | head -150
           cut -c1-60 all.txt | sort | uniq -c | sort -rn | head -20
