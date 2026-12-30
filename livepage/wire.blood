@@ -4,7 +4,7 @@
 /// text starts with its `u32` length. Positions are in CSS pixels, sizes in screen pixels.
 namespace livepage
 
-pub const VERSION: u32 = 6
+pub const VERSION: u32 = 7
 pub const MAX_MESSAGE: u64 = 1_048_576
 
 @derive(Copy, Eq, Show) pub struct BadMessage {}

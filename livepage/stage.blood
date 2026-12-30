@@ -50,8 +50,8 @@ struct Stage {
     news: bool = false
     /// What each strip of the recording shows.
     marks: std.Map<u64, u64> = std.Map.new()
-    /// The last recording has the parts that the one before had.
-    alike: bool = false
+    /// The number that each part has in the window, where it isn't this one's own.
+    was: Vec<u32> = []
     salt: u64 = 0
     /// The page waits to hear that its last picture is done.
     owed: bool = false
@@ -109,6 +109,8 @@ fn Stage.take(mut s: Stage, move o: web.Order) {
                 s.stock = std.Map.new()
                 s.stock_bytes = 0
                 s.easels = std.Map.new()
+                s.held = std.Map.new()
+                s.was = []
             }
             for i in 0..act.film.parts.len() {
                 while act.film.parts[i].cargo.try_pop() is .Some(c) { s.keep(move c) }
@@ -118,14 +120,15 @@ fn Stage.take(mut s: Stage, move o: web.Order) {
             s.jump = s.jump || act.jump
             s.us = act.us
             s.owed = true
-            s.alike = false
+            let alike = false
             if s.act is .Some(old) {
-                s.alike = old.film.salt == act.film.salt && old.film.parts.len() == act.film.parts.len()
-                if s.alike { for i in 0..act.film.parts.len() { if old.film.parts[i].fixed != act.film.parts[i].fixed { s.alike = false } } }
+                alike = old.film.parts.len() == act.film.parts.len()
+                if alike { for i in 0..act.film.parts.len() { if old.film.parts[i].fixed != act.film.parts[i].fixed { alike = false } } }
             }
             s.act = .Some(move act)
             s.news = true
             s.learn(false)
+            if !alike { s.renumber() }
         }
         .Roll(top) => {
             let free = if s.act is .Some(a) { a.free } else { false }
@@ -201,8 +204,7 @@ fn Stage.learn(mut s: Stage, panes: bool) {
         for i in 0u32..a.film.parts.len().to_u32() {
             let r: view paint.Reel = a.film.parts[i]
             if panes && (i == 0 || r.panes.is_empty()) { continue }
-            let from = if r.fixed { 0 } else { a.from }
-            let to = if r.fixed { s.h.to_i32() } else { a.to }
+            let (from, to) = s.rows(a, r)
             let k = from / web.STRIP
             while k * web.STRIP < to {
                 let spot = Spot { part: i, row: k }
@@ -221,8 +223,9 @@ fn Stage.wanted(s: Stage, more: i32) -> Vec<Job> {
     let .Some(a) = s.act else { return list }
     for i in 0u32..a.film.parts.len().to_u32() {
         let r: view paint.Reel = a.film.parts[i]
-        let from = if r.fixed { 0 } else { std.num.max(s.top - more, a.from) }
-        let to = if r.fixed { s.h.to_i32() } else { std.num.min(s.top + s.h.to_i32() + more, a.to) }
+        let (first, last) = s.rows(a, r)
+        let from = std.num.max(floor(r.from(s.top) - more), first)
+        let to = std.num.min(r.from(s.top) + s.h.to_i32() + more, last)
         let k = from / web.STRIP
         while k * web.STRIP < to {
             let spot = Spot { part: i, row: k }
@@ -244,7 +247,7 @@ fn Stage.mark(s: Stage, a: web.Act, spot: Spot) -> u64 {
     if spot.part == 0 || !r.has_panes(y0, y1) { return m }
     for i in 0u32..spot.part {
         let under: view paint.Reel = a.film.parts[i]
-        let by = shift(s.top, r.fixed, under.fixed)
+        let by = shift(s.top, r, under)
         m = (m ^ under.mark(j0 + by, j1 + by)).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (m >> 31)
         if by != 0 { m = m.wrapping_add(by.to_u32().to_u64()) }
     }
@@ -252,9 +255,70 @@ fn Stage.mark(s: Stage, a: web.Act, spot: Spot) -> u64 {
 }
 
 /// Rows to add in one part to come to the same place in another: a fixed one counts from the window's top.
-fn shift(top: i32, from_fixed: bool, to_fixed: bool) -> i32 {
-    if from_fixed == to_fixed { 0 } else if from_fixed { top } else { 0 - top }
+fn shift(top: i32, one: paint.Reel, other: paint.Reel) -> i32 { other.from(top) - one.from(top) }
+
+/// Where the strip with this row begins, above the page as well.
+fn floor(y: i32) -> i32 { (if y < 0 { y - web.STRIP + 1 } else { y }) / web.STRIP * web.STRIP }
+
+/// The rows of a part that may show. One that moves at times shows more than the window's.
+fn Stage.rows(s: Stage, a: web.Act, r: paint.Reel) -> (i32, i32) {
+    let h = s.h.to_i32()
+    if !r.fixed { return (a.from, a.to) }
+    if r.moves() { (0 - (h / web.STRIP + 1) * web.STRIP, h * 2) } else { (0, h) }
 }
+
+/// The parts have other numbers now, as after a header reached the window's edge. Most strips look as before: find the part
+/// that each was in.
+fn Stage.renumber(mut s: Stage) {
+    let empty = paint.Reel.new().mark(0, 1)
+    let n = 0u32
+    if s.act is .Some(a) { n = a.film.parts.len().to_u32() }
+    // How many strips each pair of parts, new and old, has in common.
+    let common: std.Map<u64, u32> = std.Map.new()
+    for k in s.held.keys() {
+        let mark = s.held.lookup(k) ?? 0
+        if mark == empty { continue }
+        for i in 0u32..n {
+            let spot = (i.to_u64() << 32) | (k & 0xffff_ffff)
+            if s.marks.lookup(spot) == .Some(mark) {
+                let pair = (i.to_u64() << 32) | (k >> 32)
+                common.insert(pair, (common.lookup(pair) ?? 0) + 1)
+            }
+        }
+    }
+    let from: Vec<u32> = []
+    for _ in 0..n { from.push(NOWHERE) }
+    let taken: std.Set<u32> = std.Set.new()
+    loop {
+        let best = 0u32
+        let pair = 0u64
+        for k in common.keys() {
+            let c = common.lookup(k) ?? 0
+            if from[k >> 32] != NOWHERE || taken.contains(k.to_u32()) { continue }
+            if c > best || c == best && k < pair { best = c; pair = k }
+        }
+        if best == 0 { break }
+        from[pair >> 32] = pair.to_u32()
+        let _ = taken.insert(pair.to_u32())
+    }
+    // The lowest is the page itself. Even if all of it changed, older is better than white.
+    if n > 0 && from[0] == NOWHERE && !taken.contains(0) { from[0] = 0 }
+    let held: std.Map<u64, u64> = std.Map.new()
+    let was: Vec<u32> = []
+    for i in 0u32..n {
+        let o = from[i]
+        if o == NOWHERE { was.push(NOWHERE); continue }
+        for k in s.held.keys() {
+            if (k >> 32).to_u32() == o { held.insert((i.to_u64() << 32) | (k & 0xffff_ffff), s.held.lookup(k) ?? 0) }
+        }
+        was.push(if s.was.is_empty() { o } else if o < s.was.len() { s.was[o] } else { NOWHERE })
+    }
+    s.held = move held
+    s.was = move was
+}
+
+/// A part that the window doesn't have.
+const NOWHERE: u32 = 0xffff_ffff
 
 /// The nearest of `all`, as many as the painters do at once and there is room for beside a whole new window.
 fn Stage.few(s: Stage, all: Vec<Job>) -> Vec<Job> {
@@ -337,7 +401,7 @@ fn see_through(a: web.Act, stock: std.Map<u64, raster.Bitmap>, top: i32, part: u
     let c = surface(a.w, (to - from).to_u32(), [])
     for i in 0u32..part + 1 {
         let r: view paint.Reel = a.film.parts[i]
-        r.play(mut c, r.x, from + shift(top, me.fixed, r.fixed), stock)
+        r.play(mut c, r.x, from + shift(top, me, r), stock)
     }
     let whole = c.finish()
     for p in me.panes {
@@ -365,7 +429,7 @@ fn Stage.decode_for(mut s: Stage, jobs: Vec<Job>) needs { std.tasks.Tasks } {
             r.pictures(from, to, mut keys)
             if j.spot.part != 0 && r.has_panes(from, to) {
                 for i in 0u32..j.spot.part {
-                    let by = shift(s.top, r.fixed, a.film.parts[i].fixed)
+                    let by = shift(s.top, r, a.film.parts[i])
                     a.film.parts[i].pictures(from + by, to + by, mut keys)
                 }
             }
@@ -456,16 +520,18 @@ fn Stage.frame(mut s: Stage, fresh: Vec<Job>, empty: u64) -> Vec<u8> {
     let stale: Vec<u64> = []
     for k in s.held.keys_view() { if (k >> 32) >= a.film.parts.len() { stale.push(k) } }
     for i in 0u32..a.film.parts.len().to_u32() {
-        let fixed = a.film.parts[i].fixed
-        put_flag(mut o, fixed)
+        put_flag(mut o, a.film.parts[i].fixed)
+        o.push_u32_le(a.film.parts[i].since.to_u32())
+        o.push_u32_le(a.film.parts[i].until.to_u32())
+        o.push_u32_le(if s.was.is_empty() { i } else { s.was[i] })
         let rows: Vec<(i32, u32)> = []
         for k in s.held.keys_view() {
             if (k >> 32).to_u32() != i { continue }
             let spot = Spot { part: i, row: k.to_u32().to_i32() }
             let mark = s.held.lookup(k) ?? 0
-            // A strip that looks different now is of no use.
-            // One that the page only hasn't got to yet stays until it does: older is better than white.
-            let waits = s.alike && !s.marks.contains(k) && s.near(spot.row)
+            // One that looks different now, or that the page hasn't got to yet, stays until the new one is there: older is
+            // better than white.
+            let waits = a.film.parts[i].fixed || s.near(spot.row)
             if !waits && s.marks.lookup(k) != .Some(mark) { stale.push(k); continue }
             if mark == empty { continue }
             let place = KEEP
@@ -476,6 +542,7 @@ fn Stage.frame(mut s: Stage, fresh: Vec<Job>, empty: u64) -> Vec<u8> {
         for r in rows { o.push_u32_le(r.0.to_u32()); o.push_u32_le(r.1) }
     }
     for k in stale { let _ = s.held.remove(k) }
+    s.was = []
     finish(mut o)
     o.view_of().to_vec()
 }

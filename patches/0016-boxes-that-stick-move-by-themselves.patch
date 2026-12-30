@@ -1,0 +1,198 @@
+--- a/pkg/layout/tree.blood
++++ b/pkg/layout/tree.blood
+@@ -230,6 +230,31 @@ pub fn Tree.scroll_to(mut t:Tree,b:u32,x:f32,y:f32) {
+     t.repin(base.Point { x:0.0, y:0.0 })
+ }
+ 
++/// Between which offsets of the viewport the sticky box of pin `i` stays where it is in the window: before the first and after
++/// the second it moves with the page. `h` is the height of the viewport, `at` where it is now.
++pub fn Tree.stands(t:Tree,i:u64,h:f32,at:f32) -> Option<(f32,f32)> {
++    let pin = t.pins[i]
++    if pin.fixed || pin.port != 0 { return .None }
++    let n = pin.box
++    let p = t.boxes[n].origin
++    let natural = t.page_rect(p).y - t.boxes[p].scroll_y + pin.y
++    let height = t.boxes[n].h
++    // As in `repin`.
++    let bd = t.boxes[p].border
++    let pad = t.boxes[p].padding
++    let ph = if p == 0 { t.boxes[p].scroll_h } else { t.boxes[p].h - bd.t - bd.b }
++    let less = fmin(bd.t + pad.t - pin.y,0.0)
++    let more = fmax(bd.t + ph - pad.b - height - pin.y,0.0)
++    let border = t.boxes[0].border
++    let top = natural - border.t - pin.inset.t
++    let end = natural + height + border.b + pin.inset.b - h
++    let above = (top,top + more)
++    let below = (end + less,end)
++    if top.is_nan() { return if end.is_nan() { .None } else { .Some(below) } }
++    if !end.is_nan() && at <= end { return .Some(below) }
++    .Some(above)
++}
++
+ /// Reapply pins after restoring scroll offsets. The web host crops page
+ /// coordinates at the viewport origin instead of scrolling box zero.
+ pub fn Tree.repin(mut t:Tree, viewport:base.Point) {
+--- a/pkg/paint/reel.blood
++++ b/pkg/paint/reel.blood
+@@ -64,6 +64,9 @@ pub struct Reel {
+     priv mixes: bool = false
+     /// It doesn't move when the page scrolls: its rows are those of the window.
+     pub fixed: bool = false
++    /// For a fixed one that does move while the page's top is before the first of these rows or after the second.
++    pub since: i32 = -1_073_741_824
++    pub until: i32 = 1_073_741_824
+     /// All pictures in it, and the size in pixels each is needed in.
+     pub uses: Vec<Use> = []
+     /// Pictures that weren't in an earlier recording.
+@@ -75,6 +78,15 @@ pub struct Reel {
+     priv open: Vec<u32> = []
+ }
+ 
++/// A row that no page has.
++const NEVER: i32 = 1_073_741_824
++
++/// The row of it at the window's top when the page's row `top` is there.
++pub fn Reel.from(r: Reel, top: i32) -> i32 { if r.fixed { top - std.num.clamp(top, r.since, r.until) } else { top } }
++
++/// Whether it stays in place only at times.
++pub fn Reel.moves(r: Reel) -> bool { r.fixed && (r.since != 0 - NEVER || r.until != NEVER) }
++
+ pub fn Reel.new() -> Reel {
+     Reel { now: Held { m: base.IDENTITY, y0: 0.0 - FAR_ROW, y1: FAR_ROW, x0: 0.0 - FAR_ROW, x1: FAR_ROW, shape: 0 } }
+ }
+@@ -654,23 +666,30 @@ pub struct Film {
+     pub salt: u64 = 0
+ }
+ 
+-/// Which items stay in the window while the page scrolls.
+-priv fn pinned_items(v: View, area: base.Rect) -> Set<u32> {
+-    let out: Set<u32> = Set.new()
++/// More boxes that stick than this aren't recorded apart before they do.
++const MANY_PINS: u64 = 12
++
++/// Which items stay in the window while the page scrolls, or will soon, and between which of its top rows.
++priv fn pinned_items(v: View, area: base.Rect) -> Map<u32, (i32, i32)> {
++    let out: Map<u32, (i32, i32)> = Map.new()
+     for i in 0..v.tree.pins.len() {
+         let pin = v.tree.pins[i]
+         if pin.port != 0 || pin.box >= v.scene.layer.len() { continue }
+         let ix = v.scene.layer[pin.box]
+         if ix == NONE || ix == 0 || v.scene.items[ix].box != pin.box { continue }
++        let rows = (0 - NEVER, NEVER)
+         if !pin.fixed {
+-            // A sticky box moves with the page until it reaches its edge of the window.
+-            let r = v.tree.page_rect(pin.box)
+-            let top = (r.y - v.shown.y - pin.inset.t).abs() < 0.6
+-            let end = (v.shown.y + v.shown.h - r.y - r.h - pin.inset.b).abs() < 0.6
+-            if !top && !end { continue }
++            // A sticky box moves with the page until it reaches its edge of the window, and again from the end of what it is in.
++            let .Some(r) = v.tree.stands(i, v.shown.h, v.shown.y) else { continue }
++            let far = v.shown.h * 2.5
++            if !(r.1 - r.0 > 1.0) || r.0 > v.shown.y + far || r.1 < v.shown.y - far { continue }
++            let now = r.0 <= v.shown.y && v.shown.y <= r.1
++            if !now && out.len() >= MANY_PINS { continue }
++            rows = (std.f32.floor(clamp3(r.0 * v.scale, -1.0e8, 1.0e8) + 0.5).to_i32(),
++                    std.f32.floor(clamp3(r.1 * v.scale, -1.0e8, 1.0e8) + 0.5).to_i32())
+         }
+         if v.scene.items[ix].reach.intersect(area).is_empty() { continue }
+-        out.insert(ix)
++        out.insert(ix, rows)
+     }
+     out
+ }
+@@ -703,7 +722,7 @@ pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.
+     let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
+     let scene = take_scene(mut cache, key, tree, doc, styles)
+     let v = View { tree, doc, css: styles, images, scene, scale, shown }
+-    let pinned = if shown.is_empty() { Set.new() } else { pinned_items(v, o.clip) }
++    let pinned: Map<u32, (i32, i32)> = if shown.is_empty() { Map.new() } else { pinned_items(v, o.clip) }
+     let p = Painter {
+         c: Device { canvas: raster.Canvas.new(1, 1), film: true, reel: move start }
+         cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
+@@ -733,17 +752,21 @@ pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.
+ 
+ /// Paint item `ix`, which stays in the window, in a recording of its own.
+ priv fn paint_pinned(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_box: u32) {
+-    let _ = p.pinned.remove(ix)
+-    if !p.c.reel.is_plain() {
+-        p.locked = true
++    let rows = p.pinned.remove(ix) ?? (0 - NEVER, NEVER)
++    let top = std.f32.floor(v.shown.y * v.scale + 0.5).to_i32()
++    // In another box that stays, it moves as that does.
++    if p.c.reel.fixed || !p.c.reel.is_plain() {
++        if !p.c.reel.fixed && rows.0 <= top && top <= rows.1 { p.locked = true }
+         paint_item(mut p, mut db, v, ix, base_box)
+         return
+     }
+     let dx = std.f32.floor(v.shown.x * v.scale + 0.5)
+-    let dy = std.f32.floor(v.shown.y * v.scale + 0.5)
++    let dy = std.num.clamp(top, rows.0, rows.1).to_f32()
+     let under = p.c.reel.next(0.0, 0.0)
+     let apart = p.c.reel.next(dx, dy)
+     apart.fixed = true
++    apart.since = rows.0
++    apart.until = rows.1
+     // What is painted next stays above it, and moves again.
+     p.parts.push(std.mem.replace(mut p.c.reel, move apart))
+     let m = p.m
+--- a/pkg/paint/reel_tests.blood
++++ b/pkg/paint/reel_tests.blood
+@@ -92,3 +92,47 @@ test "another document is drawn inside the page, scrolled as it is" {
+     assert pixel(bm, 21, 41) == base.WHITE
+     assert pixel(bm, 61, 22) == base.WHITE
+ }
++
++/// Draws all parts as the window does when the page's row `top` is at its top.
++priv fn as_window(l: Film, top: i32, stock: Map<u64, raster.Bitmap>) -> raster.Bitmap {
++    let c = raster.Canvas.new(60, 80)
++    for i in 0..l.parts.len() { l.parts[i].play(mut c, 0, l.parts[i].from(top), stock) }
++    c.finish()
++}
++
++test "a box that sticks is right wherever the window scrolls to, without a new recording" {
++    let pg = page(60.0, 80.0)
++    pg.t.boxes[0].h = 400.0
++    let body = add_box(mut pg, 1, "body", rect(0.0, 0.0, 60.0, 400.0), rgb(240, 240, 240))
++    let side = add_box(mut pg, body, "aside", rect(0.0, 20.0, 20.0, 180.0), rgb(0, 200, 0))
++    let head = add_box(mut pg, side, "header", rect(0.0, 10.0, 20.0, 15.0), rgb(0, 0, 200))
++    pg.s.pool[head].position = .Sticky
++    // This one sticks inside the other, which leaves it no room to move by itself.
++    let icon = add_box(mut pg, head, "b", rect(0.0, 5.0, 10.0, 10.0), rgb(200, 0, 0))
++    pg.s.pool[icon].position = .Sticky
++    let sides = base.Edges { l: std.f32.NAN, t: 0.0, r: std.f32.NAN, b: std.f32.NAN }
++    pg.t.pins.push(layout.Pin { box: head, port: 0, x: 0.0, y: 10.0, inset: sides, fixed: false })
++    pg.t.pins.push(layout.Pin { box: icon, port: 0, x: 0.0, y: 5.0, inset: base.Edges { l: std.f32.NAN, t: 5.0, r: std.f32.NAN, b: std.f32.NAN }, fixed: false })
++    let cache = Cache.new()
++    let marks: Vec<u64> = []
++    for at in [0.0f32, 57.0f32, 195.0f32] {
++        pg.t.repin(base.Point { x: 0.0, y: at })
++        let l = film(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, Options { clip: rect(0.0, 0.0, 60.0, 400.0) }, Map.new(), rect(0.0, at, 60.0, 80.0))
++        assert !l.locked
++        assert l.parts.len() == 3
++        assert l.parts[1].moves()
++        let stock = stock_of(l)
++        for top in [0i32, 12, 29, 30, 31, 57, 100, 184, 185, 186, 190, 210] {
++            pg.t.repin(base.Point { x: 0.0, y: top.to_f32() })
++            let whole = render(pg.t, pg.d, pg.s, mut pg.db, pg.im, Options { clip: rect(0.0, top.to_f32(), 60.0, 80.0) })
++            let b = as_window(l, top, stock)
++            for i in 0..b.px.len() {
++                let d = b.px[i].to_i32() - whole.px[i].to_i32()
++                assert d <= 1 && d >= -1
++            }
++        }
++        marks.push(l.parts[1].mark(0, 80))
++    }
++    // Scrolling doesn't change how it looks.
++    assert marks[0] == marks[1] && marks[1] == marks[2]
++}
+--- a/pkg/paint/render.blood
++++ b/pkg/paint/render.blood
+@@ -84,7 +84,7 @@ priv struct Painter {
+     /// Documents inside this one by the picture that stands for them, and the device pixels per CSS pixel in them.
+     films: Map<u32, Reel> = Map.new()
+     film_scale: f32 = 1.0
+-    pinned: Set<u32> = Set.new()
++    pinned: Map<u32, (i32, i32)> = Map.new()
+     parts: Vec<Reel> = []
+     locked: bool = false
+ }

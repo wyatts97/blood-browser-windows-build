@@ -169,8 +169,8 @@ class Page:
         parts, places = struct.unpack_from("<I", body, at)[0], []
         at += 4
         for _ in range(parts):
-            many = struct.unpack_from("<I", body, at + 1)[0]
-            at += 5
+            many = struct.unpack_from("<I", body, at + 13)[0]
+            at += 17
             places += [place for _, place in struct.iter_unpack("<iI", body[at : at + 8 * many]) if place != 0xFFFFFFFF]
             at += 8 * many
         return epoch, width, places
