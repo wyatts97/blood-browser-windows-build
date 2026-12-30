@@ -1,0 +1,226 @@
+--- a/pkg/engine/web/canvas_context.blood
++++ b/pkg/engine/web/canvas_context.blood
+@@ -5,17 +5,17 @@ namespace web
+ pub struct CanvasBook {
+     priv placeholders: Map<u64, Handle> = Map.new()
+     priv nodes: Map<u64, Ref> = Map.new()
+-    priv pictures: Map<u64, u32> = Map.new()
+-    /// What `edits` was, plus one, when the picture was made.
+-    priv shown: Map<u64, u32> = Map.new()
+-    /// The last round of notes that the thread that draws was given.
+-    priv told: Map<u64, u32> = Map.new()
++    priv seen: Vec<SeenCanvas> = []
+     /// How many pictures were made.
+     pub changes: u64 = 0
+     /// Files that scripts drew lately, decoded. An animation draws the same few every frame.
+     priv decoded: Vec<DecodedPicture> = []
+     priv draws: u64 = 0
+ }
++/// Canvas `k` and its picture. `shown`: what `edits` was, plus one, when the picture was made. `told`: the last round of
++/// notes that the thread that draws was given, plus one. Both are 0 if there was none.
++priv struct SeenCanvas { k: u64, ix: u32, shown: u32 = 0, told: u64 = 0 }
++
+ priv struct DecodedPicture { ix: u32, bytes: u64, used: u64, bm: raster.Bitmap }
+ priv const DECODED_BYTES: u64 = 33_554_432
+ 
+@@ -389,8 +389,10 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
+ priv fn cv_prepare(mut p: Page, pixels: bool) {
+     if p.host.tools.glass.on && p.host.paint_cache.is_blank() {
+         // The thread that draws forgets all pictures with the next one.
+-        p.host.canvases.told = Map.new()
+-        p.host.canvases.shown = Map.new()
++        for i in 0..p.host.canvases.seen.len() {
++            p.host.canvases.seen[i].shown = 0
++            p.host.canvases.seen[i].told = 0
++        }
+     }
+     for k in p.host.canvases.nodes.keys() { cv_refresh(mut p, k, pixels) }
+ }
+@@ -411,16 +413,22 @@ priv fn cv_refresh(mut p: Page, k: u64, pixels: bool) {
+         noted = false
+     }
+     // Copying a canvas that nobody drew on since costs as much as drawing it.
+-    let edits = ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32()
+-    let had = p.host.canvases.pictures.lookup(k)
+-    if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { return }
+-    p.host.canvases.shown.insert(k, edits)
++    let edits = std.num.max(((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32(), 1)
++    let place: u64 = 0
++    while place < p.host.canvases.seen.len() && p.host.canvases.seen[place].k != k { place += 1 }
++    let old = place < p.host.canvases.seen.len()
++    if !old { p.host.canvases.seen.push(SeenCanvas { k, ix: p.host.pictures.items.len().to_u32() }) }
++    if p.host.canvases.seen[place].ix >= p.host.pictures.items.len() {
++        old = false
++        p.host.canvases.seen[place] = SeenCanvas { k, ix: p.host.pictures.items.len().to_u32() }
++    }
++    let at = p.host.canvases.seen[place].ix
++    let told = p.host.canvases.seen[place].told
++    if p.host.canvases.seen[place].shown == edits { return }
++    p.host.canvases.seen[place].shown = edits
+     p.host.canvases.changes += 1
+-    let at = p.host.pictures.items.len().to_u32()
+-    let old = had is .Some(i) && i < at
+-    if old { at = had ?? at }
+     if noted {
+-        let known = p.host.canvases.told.lookup(at.to_u64())
++        let known: Option<u32> = if told == 0 { .None } else { .Some((told - 1).to_u32()) }
+         let taped = cv_notes(mut p.runtimes[realm].host.slots.canvas_rendering_context2_d.at[r.ix].ctx, at.to_u64(), known)
+         if old { p.host.pictures.retape(at, move taped); return }
+         p.host.pictures.items.push(.Taped(move taped))
+@@ -429,14 +437,11 @@ priv fn cv_refresh(mut p: Page, k: u64, pixels: bool) {
+         if old { p.host.pictures.repaint(at, move map); return }
+         p.host.pictures.items.push(.Pixels(move map))
+     }
+-    p.host.canvases.pictures.insert(k, at)
+ }
+ 
+ priv fn cv_pictures(mut h: Host) {
+-    for k in h.canvases.pictures.keys_view() {
+-        if k >> 32 == h.at.to_u64() && h.canvases.pictures.lookup(k) is .Some(i) {
+-            h.pictures.by_node.insert(k.to_u32(),i)
+-        }
++    for s in h.canvases.seen {
++        if s.k >> 32 == h.at.to_u64() { h.pictures.by_node.insert(s.k.to_u32(),s.ix) }
+     }
+ }
+ 
+--- a/pkg/engine/web/canvas_notes.blood
++++ b/pkg/engine/web/canvas_notes.blood
+@@ -61,6 +61,12 @@ priv fn cv_overfull(c: Drawing) -> bool {
+ /// The thread that draws gets these now.
+ fn cv_told(mut h: Host, film: paint.Film) {
+     for part in film.parts {
+-        for c in part.cargo { if c.1 is .Taped(t) { h.canvases.told.insert(t.id, t.round) } }
++        for c in part.cargo {
++            if c.1 is .Taped(t) {
++                for i in 0..h.canvases.seen.len() {
++                    if h.canvases.seen[i].ix.to_u64() == t.id { h.canvases.seen[i].told = t.round.to_u64() + 1 }
++                }
++            }
++        }
+     }
+ }
+--- a/pkg/engine/web/event_activation.blood
++++ b/pkg/engine/web/event_activation.blood
+@@ -232,11 +232,11 @@ priv fn notify_details(mut rt: js.Runtime, ix: u32) {
+     let node = base.NodeId { ix }
+     // Fragment parsing can put the node in a template after queuing its task.
+     if in_template(rt.host, node) {
+-        if fresh { let _ = rt.host.view.scripts.template_details.insert(ix) }
++        if fresh { rt.host.view.scripts.note_details(ix) }
+         return
+     }
+     // A detached toggle also satisfies any notification deferred by a template.
+-    let _ = rt.host.view.scripts.template_details.remove(ix)
++    let _ = rt.host.view.scripts.forget_details(ix)
+     let open = rt.host.doc.has_attr(node, base.atom.OPEN)
+     let h = ToggleEvent_new(mut rt, "toggle", ToggleEventInit {
+         old_state: if was_open { "open" } else { "closed" }, new_state: if open { "open" } else { "closed" }
+--- a/pkg/engine/web/loader_scan.blood
++++ b/pkg/engine/web/loader_scan.blood
+@@ -49,7 +49,7 @@ pub fn Host.inserted(mut h: Host, top: base.NodeId) {
+                 if !h.view.csp.is_empty() && h.doc.has_attr(at, base.atom.STYLE) { csp_style_attribute(mut h, at) }
+                 image_connected(mut h, at, top)
+             } else { discover(mut h, at) }
+-            if h.doc.is_element(at, base.atom.DETAILS) && h.view.scripts.template_details.remove(at.ix) {
++            if h.doc.is_element(at, base.atom.DETAILS) && h.view.scripts.forget_details(at.ix) {
+                 note_unfolded(mut h, at)
+             }
+             queue_autofocus(mut h, at)
+--- a/pkg/engine/web/loader_scripts.blood
++++ b/pkg/engine/web/loader_scripts.blood
+@@ -46,7 +46,8 @@ pub struct Scripts {
+     /// `<details open>` from markup, by node, until their `toggle` has been.
+     pub unfolded: Vec<u32> = []
+     /// Open details in template contents have no task until connected.
+-    pub template_details: Set<u32> = Set.new()
++    /// Few, so a list will do. A set would be six more types behind Page.
++    pub template_details: Vec<u32> = []
+     /// `<svg>` elements inside others that the parser made, until their `load` has been.
+     pub drawings: Vec<base.NodeId> = []
+     /// The parser made some, and their first nodes haven't been told yet.
+@@ -216,6 +217,15 @@ priv fn run_script(mut p: Page, ix: u32) {
+     if p.host.view.scripts.opens == opens { load_ended(mut p.host) }
+ }
+ 
++pub fn Scripts.note_details(mut s: Scripts, ix: u32) { if !s.template_details.contains(ix) { s.template_details.push(ix) } }
++/// Whether they were noted. They aren't any more.
++pub fn Scripts.forget_details(mut s: Scripts, ix: u32) -> bool {
++    for i in 0..s.template_details.len() {
++        if s.template_details[i] == ix { let _ = try s.template_details.swap_remove(i); return true }
++    }
++    false
++}
++
+ /// Whether `script_tasks` would do nothing in this document. Entering one moves all of it, and this is asked between any
+ /// two tasks. It has to name everything that loop looks at.
+ priv fn rests(p: Page, doc: u32) -> bool {
+--- a/pkg/engine/web/parser_events.blood
++++ b/pkg/engine/web/parser_events.blood
+@@ -35,7 +35,7 @@ priv fn in_template(h: Host, n: base.NodeId) -> bool {
+ priv fn note_unfolded(mut h: Host, n: base.NodeId) {
+     if !h.doc.is_element(n, base.atom.DETAILS) || !h.doc.has_attr(n, base.atom.OPEN) { return }
+     if in_template(h, n) {
+-        let _ = h.view.scripts.template_details.insert(n.ix)
++        h.view.scripts.note_details(n.ix)
+         return
+     }
+     h.view.scripts.unfolded.push(n.ix)
+--- a/pkg/raster/canvas.blood
++++ b/pkg/raster/canvas.blood
+@@ -583,7 +583,12 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
+ /// The current transform and clip still apply inside, and `save`/`restore` must balance there.
+ /// A discarded layer still scopes state but has no pixels to draw on or composite.
+ pub fn Canvas.push_layer(mut c: Canvas, alpha: f32, blend: Blend, move filters: Vec<Filter>, discard: bool = false) {
+-    if c.notes { c.open += 1; c.note(.Layer(alpha, blend, move filters, discard)); return }
++    if c.notes {
++        c.open += 1
++        for f in move filters { c.note(.Sift(move f)) }
++        c.note(.Layer(alpha, blend, discard))
++        return
++    }
+     c.save()
+     let r = c.clip
+     if discard { r.x1 = r.x0 }
+--- a/pkg/raster/tape.blood
++++ b/pkg/raster/tape.blood
+@@ -8,7 +8,9 @@ priv enum Tap {
+     Rect(base.Rect, base.Color)
+     Fill(Path, FillRule, Source, Blend)
+     Stroke(Path, Stroke, Source, Blend)
+-    Layer(f32, Blend, Vec<Filter>, bool)
++    /// One of the filters of the layer that comes next.
++    Sift(Filter)
++    Layer(f32, Blend, bool)
+     EndLayer
+ }
+ 
+@@ -26,6 +28,7 @@ pub fn Tape.since(t: Tape, from: u64) -> Tape {
+ 
+ /// Draw it. What was left open, saved or clipped stays so for the tape that follows.
+ pub fn Tape.play(t: Tape, mut c: Canvas) {
++    let filters: Vec<Filter> = []
+     for s in t.steps {
+         match s {
+             .Save => c.save()
+@@ -35,7 +38,8 @@ pub fn Tape.play(t: Tape, mut c: Canvas) {
+             .Rect(r, color) => c.fill_rect(r, color)
+             .Fill(p, rule, source, blend) => c.fill(p, rule, source, blend)
+             .Stroke(p, st, source, blend) => c.stroke(p, st, source, blend)
+-            .Layer(alpha, blend, filters, discard) => c.push_layer(alpha, blend, filters.clone(), discard)
++            .Sift(f) => filters.push(f.clone())
++            .Layer(alpha, blend, discard) => c.push_layer(alpha, blend, std.mem.replace(mut filters, []), discard)
+             .EndLayer => c.pop_layer()
+         }
+     }
+--- a/pkg/raster/tape_tests.blood
++++ b/pkg/raster/tape_tests.blood
+@@ -56,6 +56,8 @@ test "what a canvas noted looks like what is drawn at once, in one go or in part
+     assert one.backing().px == direct.backing().px
+     let two = Canvas.new(80, 60)
+     let half = noted.tape().len() / 2
++    // A layer and its filters are noted at once.
++    while half > 0 && noted.tape().steps[half - 1] is .Sift(_) { half += 1 }
+     let first = Canvas.noting(80, 60)
+     let c = x
+     scribble(mut first, mut c, steps)
