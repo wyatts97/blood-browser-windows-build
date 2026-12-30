@@ -21,6 +21,53 @@
  priv fn plain_id(st: css.Styles, n: u32, p: css.Pseudo) -> u32 {
      if st.bases.lookup((n, p)) is .Some(b) { return b }
      css.style_id(st, base.NodeId { ix: n }, p)
+--- a/pkg/engine/web/canvas_notes_tests.blood
++++ b/pkg/engine/web/canvas_notes_tests.blood
+@@ -29,7 +29,8 @@ priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw, std.sys.Io
+     let _ = canvas_test_element(mut rt)
+     let _ = rt.eval_script(NOTED_SCENE, "scene")?
+     let v = rt.eval_script("for (let i = 0; i < $steps; i++) steps[i](); all()", "steps")?
+-    rt.to_str(v)?
++    let text = rt.to_string(v)?
++    rt.to_utf8(text)
+ }
+ 
+ test "a canvas that is only noted reads back like one that is drawn on" {
+@@ -41,25 +42,23 @@ test "the thread that draws gets every step once, whichever pictures it was give
+         let rt = js.Runtime.new()?
+         defer rt.close()
+         rt.host.tools.glass.on = true
+-        let _ = canvas_test_element(mut rt)
++        let n = canvas_test_element(mut rt)
+         let _ = rt.eval_script(NOTED_SCENE, "scene")?
+         let far = raster.Canvas.new(0, 0)
+         let known: Option<u32> = .None
+         for i in 0u64..14 {
+             let _ = rt.eval_script("steps[$i]()", "step")?
+-            let r = Ref { cls: CLS_CANVAS_RENDERING_CONTEXT2_D, ix: 0 }
+-            let r = rt.host.canvases.nodes.lookup(rt.host.canvases.nodes.keys_view()[0]) ?? r
++            let key = cv_key(rt.host, n)
++            let .Some(r) = rt.host.canvases.nodes.lookup(key) else { assert false; continue }
+             assert cv(rt, r).surface.is_noting()
+-            let taped: Option<paint.Taped> = .None
+-            edit_cv(mut rt.host.slots, r) { mut c => taped = .Some(cv_notes(mut c, 7, known)) }
++            let t = cv_notes(mut rt.host.slots.canvas_rendering_context2_d.at[r.ix].ctx, 7, known)
+             // Not every picture is shown.
+             if i % skip != 0 { continue }
+-            if move taped is .Some(t) {
+-                if t.fresh || known.is_none() { far = raster.Canvas.new(t.w, t.h) }
+-                t.tape.play(mut far)
+-                known = .Some(t.round)
+-                assert far.backing().px == cv_pixels(cv(rt, r)).px
+-            }
++            if t.fresh { far = raster.Canvas.new(t.w, t.h) }
++            t.tape.play(mut far)
++            known = .Some(t.round)
++            let here = cv_pixels(cv(rt, r))
++            assert far.backing().px == here.px
+         }
+     }
+ }
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
 @@ -485,6 +485,8 @@ pub linear struct Host {
