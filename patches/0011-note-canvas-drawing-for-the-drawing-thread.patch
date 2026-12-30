@@ -55,12 +55,25 @@
      if bitmap { ctx.settings.color_type = .Unorm8 }
      let width = HTMLCanvasElement_width(rt.host.doc, this).to_u64()
      let height = HTMLCanvasElement_height(rt.host.doc, this).to_u64()
-@@ -369,8 +384,15 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
+@@ -369,31 +384,52 @@ priv fn cv_sizes(h: Host, mut out: Map<u32, layout.Replaced>) {
  
  /// Outside dispatch the document’s slots live in its idle runtime.
  /// Read the owning realm directly instead of building a document-to-realm table.
 -priv fn cv_prepare(mut p: Page) {
 -    for k in p.host.canvases.nodes.keys_view() {
+-        let doc = k >> 32
+-        if doc != p.host.at && doc >= p.host.parked.len() { continue }
+-        let n = base.NodeId { ix:k.to_u32() }
+-        if doc == p.host.at && p.host.box_of(n).is_none() { continue }
+-        let .Some(r) = p.host.canvases.nodes.lookup(k) else { continue }
+-        let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
+-        if realm >= p.runtimes.len_linear() { continue }
+-        // Copying a canvas that nobody drew on since costs as much as drawing it.
+-        let edits = ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32()
+-        let had = p.host.canvases.pictures.lookup(k)
+-        if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { continue }
+-        p.host.canvases.shown.insert(k, edits)
+-        p.host.canvases.changes += 1
 +///
 +/// `pixels`: for a picture that is drawn here, not by the thread that keeps the pixels of noted canvases.
 +priv fn cv_prepare(mut p: Page, pixels: bool) {
@@ -69,42 +82,56 @@
 +        p.host.canvases.told = Map.new()
 +        p.host.canvases.shown = Map.new()
 +    }
-+    for k in p.host.canvases.nodes.keys() {
-         let doc = k >> 32
-         if doc != p.host.at && doc >= p.host.parked.len() { continue }
-         let n = base.NodeId { ix:k.to_u32() }
-@@ -378,12 +400,30 @@ priv fn cv_prepare(mut p: Page) {
-         let .Some(r) = p.host.canvases.nodes.lookup(k) else { continue }
-         let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
-         if realm >= p.runtimes.len_linear() { continue }
-+        if cv(p.runtimes[realm], r).surface.is_noting() && (pixels || cv_overfull(cv(p.runtimes[realm], r))) {
-+            edit_cv(mut p.runtimes[realm].host.slots, r) { mut c => cv_settle(mut c) }
-+        }
-         // Copying a canvas that nobody drew on since costs as much as drawing it.
-         let edits = ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32()
-         let had = p.host.canvases.pictures.lookup(k)
-         if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { continue }
-         p.host.canvases.shown.insert(k, edits)
-         p.host.canvases.changes += 1
-+        if cv(p.runtimes[realm], r).surface.is_noting() {
-+            let id = match had { .Some(i) => i.to_u64(), .None => p.host.pictures.items.len() }
-+            let known = p.host.canvases.told.lookup(id)
-+            let taped: Option<paint.Taped> = .None
-+            edit_cv(mut p.runtimes[realm].host.slots, r) { mut c => taped = .Some(cv_notes(mut c, id, known)) }
-+            // That was no edit.
-+            p.host.canvases.shown.insert(k, ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32())
-+            if move taped is .Some(t) {
-+                if had is .Some(i) && i < p.host.pictures.items.len() { p.host.pictures.retape(i, move t) } else {
-+                    p.host.canvases.pictures.insert(k, p.host.pictures.items.len().to_u32())
-+                    p.host.pictures.items.push(.Taped(move t))
-+                }
-+            }
-+            continue
-+        }
++    for k in p.host.canvases.nodes.keys() { cv_refresh(mut p, k, pixels) }
++}
++
++/// The picture of canvas `k`, if somebody drew on it since.
++priv fn cv_refresh(mut p: Page, k: u64, pixels: bool) {
++    let doc = k >> 32
++    if doc != p.host.at && doc >= p.host.parked.len() { return }
++    let n = base.NodeId { ix:k.to_u32() }
++    if doc == p.host.at && p.host.box_of(n).is_none() { return }
++    let .Some(r) = p.host.canvases.nodes.lookup(k) else { return }
++    let realm = if doc == p.host.at { p.host.view.scripts.realm } else { p.host.parked[doc].view.scripts.realm }
++    if realm >= p.runtimes.len_linear() { return }
++    let noted = cv(p.runtimes[realm], r).surface.is_noting()
++    if noted && (pixels || cv_overfull(cv(p.runtimes[realm], r))) {
++        // Only this kind of context is ever noted.
++        cv_settle(mut p.runtimes[realm].host.slots.canvas_rendering_context2_d.at[r.ix].ctx)
++        noted = false
++    }
++    // Copying a canvas that nobody drew on since costs as much as drawing it.
++    let edits = ((cv(p.runtimes[realm], r).edits + 1) & 0xffffffff).to_u32()
++    let had = p.host.canvases.pictures.lookup(k)
++    if had.is_some() && p.host.canvases.shown.lookup(k) == .Some(edits) { return }
++    p.host.canvases.shown.insert(k, edits)
++    p.host.canvases.changes += 1
++    let at = p.host.pictures.items.len().to_u32()
++    let old = had is .Some(i) && i < at
++    if old { at = had ?? at }
++    if noted {
++        let known = p.host.canvases.told.lookup(at.to_u64())
++        let taped = cv_notes(mut p.runtimes[realm].host.slots.canvas_rendering_context2_d.at[r.ix].ctx, at.to_u64(), known)
++        if old { p.host.pictures.retape(at, move taped); return }
++        p.host.pictures.items.push(.Taped(move taped))
++    } else {
          let map = cv_srgb(cv(p.runtimes[realm], r))
-         if had is .Some(i) && i < p.host.pictures.items.len() {
-             p.host.pictures.repaint(i, move map)
-@@ -426,6 +466,7 @@ pub fn CanvasState_begin_layer(mut rt: js.Runtime, this: Ref, options: CanvasLay
+-        if had is .Some(i) && i < p.host.pictures.items.len() {
+-            p.host.pictures.repaint(i, move map)
+-        } else {
+-            let picture = paint.Picture.Pixels(move map)
+-            let at = p.host.pictures.items.len().to_u32()
+-            p.host.pictures.items.push(move picture)
+-            p.host.canvases.pictures.insert(k,at)
+-        }
++        if old { p.host.pictures.repaint(at, move map); return }
++        p.host.pictures.items.push(.Pixels(move map))
+     }
++    p.host.canvases.pictures.insert(k, at)
+ }
+ 
+ priv fn cv_pictures(mut h: Host) {
+@@ -426,6 +462,7 @@ pub fn CanvasState_begin_layer(mut rt: js.Runtime, this: Ref, options: CanvasLay
      let pixels = cv(rt,this).surface.w.to_u64()*cv(rt,this).surface.h.to_u64()
      if n >= 64 || pixels*(n+1) > 67108864 || cv(rt,this).stack.len() >= 4096 { fail rt.range_error("Canvas layer limit") }
      edit_cv(mut rt.host.slots,this) { mut c =>
