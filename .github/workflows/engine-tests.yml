@@ -16,6 +16,10 @@ on:
       only:
         description: 'Only test files whose path has this'
         default: ''
+      each:
+        description: 'Test the files one by one, without the others that reach the same code'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,12 +82,14 @@ jobs:
           for name in $(grep -vE '^pkg/(app|engine)/' files.txt | cut -d/ -f2 | sort -u); do
             grep "^pkg/$name/" files.txt | paste -sd' ' >> groups.txt
           done
+          reach=--all-reaching
+          if [ "${{ inputs.each }}" = true ]; then cp files.txt groups.txt; reach=; fi
           : > tests.txt
           while read -r group; do
             [ -n "$group" ] || continue
             echo "== ${group:0:90} $(date -u +%T)" | tee -a tests.txt
             sudo systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=8G --uid=$(id -u) --setenv=PATH="$HOME/.blood/bin:$PATH" --setenv=HOME="$HOME" \
-              --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 3000 blood test --timeout 300 --all-reaching $group > one.txt 2>&1 < /dev/null \
+              --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 3000 blood test --timeout 300 $reach $group > one.txt 2>&1 < /dev/null \
               || { bad=1; echo "NOT PASSED: ${group:0:90}"; }
             cat one.txt >> tests.txt
             free -m | sed -n 2,3p
