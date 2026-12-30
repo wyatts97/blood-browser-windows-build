@@ -18,6 +18,8 @@ const LAST_LOOK: u64 = 2000 * MILLISECOND
 /// How long the engine may work before it hears from us again.
 /// How many times the window's height is recorded above and below it, for the wheel.
 const AHEAD: f32 = 2.0
+/// How long a page that keeps changing goes without a recording beyond the window, at least.
+const AHEAD_PAUSE: u64 = 250 * MILLISECOND
 const TURN_MS: u64 = 30_000
 /// Changed cookies go to the window this often at most, and this many in one message.
 const COOKIES: u64 = 200 * MILLISECOND
@@ -59,6 +61,8 @@ linear struct Live {
     /// What the last picture was recorded from, and when.
     marks: u64 = 0
     drawn: u64 = 0
+    /// When a page that keeps changing is recorded beyond the window again.
+    ahead_due: u64 = 0
     look: u64 = FIRST_LOOK
     status: Status = Status {}
     /// The address last asked for, for an error page to try again.
@@ -786,9 +790,13 @@ fn show(mut l: Live, mut p: web.Page) -> u64 {
     p.host.enter(p.top)
     p.host.ensure_layout()
     let top = (p.host.view.scroll.y * p.host.o.scale).round().to_i32()
-    // What the wheel may bring next has to wait until the page is at rest.
-    let ahead = quiet || l.rolling
+    // What the wheel may bring next waits until the page is at rest. One that never rests gets it now and then.
+    let ahead = quiet || l.rolling || now >= l.ahead_due
     p.host.show_page(top != l.window_top, if ahead { AHEAD } else { 0.0 })
+    if ahead {
+        let took = std.perf.now_ns() - now
+        l.ahead_due = now + std.num.max(took * 12, AHEAD_PAUSE)
+    }
     l.window_top = top
     l.rolling = false
     l.drawn = now
