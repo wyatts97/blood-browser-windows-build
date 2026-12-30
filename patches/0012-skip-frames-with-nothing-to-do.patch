@@ -1,0 +1,33 @@
+--- a/pkg/engine/web/loader_scripts.blood
++++ b/pkg/engine/web/loader_scripts.blood
+@@ -216,6 +216,22 @@ priv fn run_script(mut p: Page, ix: u32) {
+     if p.host.view.scripts.opens == opens { load_ended(mut p.host) }
+ }
+ 
++/// Whether `script_tasks` would do nothing in this document. Entering one moves all of it, and this is asked between any
++/// two tasks. It has to name everything that loop looks at.
++priv fn rests(p: Page, doc: u32) -> bool {
++    let v = frame_view(p.host, doc)
++    if v.retired || v.phase is .Failed | .Requested | .Empty { return true }
++    let s: view Scripts = v.scripts
++    if !(v.phase is .Complete) || !s.loaded || !s.dom_ready || !v.parser.is_empty() { return false }
++    if !v.script_urls.is_empty() || !s.parser_edits.is_empty() || s.due.is_some() || s.blocking != NO_SLOT { return false }
++    if !s.media_events.is_empty() || !s.resources.is_empty() || !s.drawings.is_empty() { return false }
++    for w in p.host.html_api.decodes { if w.doc == doc { return false } }
++    for x in s.items { if x.importing || !x.ran && x.order is .Async | .Ordered { return false } }
++    // What `pending_navigation` asks.
++    if v.refresh.is_some() || p.host.html_api.nav_doc == doc && p.host.html_api.navigation.is_some() { return false }
++    !(s.realm < p.runtimes.len_linear() && p.runtimes[s.realm].host.events.navigation.is_some())
++}
++
+ /// Parser blockers and deferred scripts wait for styles; async scripts do not.
+ priv fn script_tasks(mut p: Page) -> bool {
+     if p.host.unsettled { p.host.bound.clear() }
+@@ -231,6 +247,7 @@ priv fn script_tasks(mut p: Page) -> bool {
+     let stop = p.host.documents().saturating_add(MAX_FRAME_DEPTH)
+     while doc < p.host.documents() && doc < stop {
+         if sweep_due(mut p.host) { sweep_documents(mut p) }
++        if rests(p, doc) { doc += 1; continue }
+         p.host.enter(doc)
+         doc += 1
+         if p.host.view.retired || p.host.view.phase is .Failed | .Requested | .Empty { continue }
