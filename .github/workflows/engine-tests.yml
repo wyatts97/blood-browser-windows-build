@@ -16,6 +16,9 @@ on:
       only:
         description: 'Only test files whose path has this'
         default: ''
+      named:
+        description: 'Only tests whose name has this'
+        default: ''
       each:
         description: 'Test the files one by one, without the others that reach the same code'
         type: boolean
@@ -69,6 +72,7 @@ jobs:
       - name: Test
         env:
           ONLY: ${{ inputs.only }}
+          NAMED: ${{ inputs.named }}
         run: |
           blood pkg fetch
           set -o pipefail
@@ -89,8 +93,8 @@ jobs:
             [ -n "$group" ] || continue
             echo "== ${group:0:90} $(date -u +%T)" | tee -a tests.txt
             sudo systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=8G --uid=$(id -u) --setenv=PATH="$HOME/.blood/bin:$PATH" --setenv=HOME="$HOME" \
-              --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 3000 blood test --timeout 300 $reach $group > one.txt 2>&1 < /dev/null \
-              || { bad=1; echo "NOT PASSED: ${group:0:90}"; }
+              --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 3000 blood test --timeout 300 $reach $group ${NAMED:+-k "$NAMED"} > one.txt 2>&1 < /dev/null \
+              || { bad=1; echo "NOT PASSED: ${group:0:90}"; tail -c 2500 one.txt; sudo dmesg | grep -iE 'oom|killed process' | tail -3 | cut -c1-250; }
             cat one.txt >> tests.txt
             free -m | sed -n 2,3p
             grep -E '^(ok )?listed=' one.txt | tail -1 | tee -a "$GITHUB_STEP_SUMMARY" || true
