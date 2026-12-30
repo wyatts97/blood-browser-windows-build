@@ -23,6 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: ${{ fromJSON(inputs.engines) }}
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,5 +57,8 @@ jobs:
         run: |
           blood pkg fetch
           set -o pipefail
-          BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching 2>&1 | tee tests.txt | tail -60
+          # Every eighth file is one part's. A test that hangs is named instead of taking the others with it.
+          grep -rlE '^test ' pkg --include='*.blood' | sort | awk 'NR % 8 == ${{ matrix.part }}' > files.txt
+          wc -l files.txt
+          BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 timeout 4800 blood test --timeout 300 --all-reaching $(cat files.txt) 2>&1 | tee tests.txt | grep -E 'fail|refused|timeout|timed out|panic|listed=' | tail -80
           tail -1 tests.txt >> "$GITHUB_STEP_SUMMARY"
