@@ -1,0 +1,48 @@
+--- a/pkg/paint/reel.blood
++++ b/pkg/paint/reel.blood
+@@ -616,11 +616,14 @@ priv fn send(mut p: Painter, key: u64, move what: Cargo) {
+     p.c.reel.cargo.push((key, move what))
+ }
+ 
++/// Each number goes in by itself. Combined before that, those of one kind of picture could make up for those of another.
++priv fn picture_key(salt: u64, kind: u64, ix: u64, round: u32) -> u64 { stir(stir(stir(salt, kind), ix), round.to_u64()) }
++
+ /// The key of picture `ix`, once it is on its way to the threads that draw. An SVG image has none.
+ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
+     match images.items[ix] {
+         .Pixels(bm) => {
+-            let key = stir(stir(p.cache.salt ^ 52, ix.to_u64()), (images.stamps.lookup(ix) ?? 0).to_u64())
++            let key = picture_key(p.cache.salt, 52, ix.to_u64(), images.stamps.lookup(ix) ?? 0)
+             if !has_sent(p.cache, key) {
+                 let round = images.stamps.lookup(ix) ?? 0
+                 send(mut p, key, .Taped(Taped { id: ix.to_u64(), round, w: bm.w, h: bm.h, fresh: true, tape: raster.Tape.new(), pixels: bm.clone() }))
+@@ -628,12 +631,12 @@ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
+             .Some(key)
+         }
+         .Taped(t) => {
+-            let key = stir(stir(p.cache.salt ^ 54, t.id), t.round.to_u64())
++            let key = picture_key(p.cache.salt, 54, t.id, t.round)
+             if !has_sent(p.cache, key) { send(mut p, key, .Taped(t.clone())) }
+             .Some(key)
+         }
+         .Encoded(e) => {
+-            let key = stir(p.cache.salt ^ 53, ix.to_u64())
++            let key = picture_key(p.cache.salt, 53, ix.to_u64(), 0)
+             if !has_sent(p.cache, key) { send(mut p, key, .File(e.clone())) }
+             .Some(key)
+         }
+--- a/pkg/paint/render_tests.blood
++++ b/pkg/paint/render_tests.blood
+@@ -577,3 +577,12 @@ test "direct render_with callers without scene_for reflect same-document stylesh
+     assert pixel(after, 15, 15) == rgb(0, 0, 255)
+     assert after.px == fresh.px
+ }
++
++test "no two pictures get the same key" {
++    for salt in [1u64, 0x1234_5678, 0xffff_ffff_0000_0000] {
++        let seen: Set<u64> = Set.new()
++        for kind in 52u64..55 { for ix in 0u64..40 { for round in 0u32..40 {
++            assert seen.insert(picture_key(salt, kind, ix, round))
++        } } }
++    }
++}
