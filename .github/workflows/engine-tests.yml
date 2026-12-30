@@ -9,10 +9,10 @@ on:
         default: '["patched"]'
       parts:
         description: 'Which parts of the test files, as a JSON list'
-        default: '[0, 1, 2, 3, 4, 5, 6, 7]'
+        default: '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]'
       of:
         description: 'In how many parts they are split'
-        default: '8'
+        default: '16'
       only:
         description: 'Only test files whose path has this'
         default: ''
@@ -72,9 +72,20 @@ jobs:
           grep -rlE '^test ' pkg --include='*.blood' | grep -E "$ONLY" | sort | awk 'NR % ${{ inputs.of }} == ${{ matrix.part }}' > files.txt
           wc -l files.txt
           cat files.txt
-          sudo systemd-run --scope -q -p MemoryMax=14G -p MemorySwapMax=20G --uid=$(id -u) --setenv=PATH="$HOME/.blood/bin:$PATH" --setenv=HOME="$HOME" \
-            --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 4800 blood test --timeout 300 --all-reaching $(cat files.txt) > tests.txt 2>&1 || bad=1
+          # Each test of the whole app needs gigabytes to compile, so those go one by one.
+          grep '^pkg/app/' files.txt > groups.txt || true
+          grep '^pkg/engine/' files.txt | paste -sd' ' >> groups.txt || true
+          grep -vE '^pkg/(app|engine)/' files.txt | paste -sd' ' >> groups.txt || true
+          : > tests.txt
+          while read -r group; do
+            [ -n "$group" ] || continue
+            echo "== ${group:0:90} $(date -u +%T)" | tee -a tests.txt
+            sudo systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=8G --uid=$(id -u) --setenv=PATH="$HOME/.blood/bin:$PATH" --setenv=HOME="$HOME" \
+              --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 3000 blood test --timeout 300 --all-reaching $group > one.txt 2>&1 < /dev/null \
+              || { bad=1; echo "NOT PASSED: ${group:0:90}"; }
+            cat one.txt >> tests.txt
+            grep -E '^(ok )?listed=' one.txt | tail -1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done < groups.txt
           grep -E '  fail|refused|imeout|timed out|panic|Killed|listed=' tests.txt | cut -c1-300 | tail -80 || true
           tail -5 tests.txt | cut -c1-300; free -m
-          tail -1 tests.txt >> "$GITHUB_STEP_SUMMARY"
           exit ${bad:-0}
