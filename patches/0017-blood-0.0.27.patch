@@ -18,6 +18,17 @@
 -    deps: [Dep { name: "engine" }, Dep { name: "html" }]
 +    deps: [Dep { name: "engine" }, Dep { name: "htmltext" }]
  }
+--- a/bench/memory/digest.blood
++++ b/bench/memory/digest.blood
+@@ -12,7 +12,7 @@ priv fn digest(h: u64, bytes: [u8]) -> u64 {
+ }
+ 
+ priv fn style_hash(st: css.Styles, n: u32, p: css.Pseudo, id: u32, mut seen: Map<u32,u64>) -> u64 {
+-    if seen.get_view(id) is .Some(x) { return x.to_owned() }
++    if seen.get_view(id) is .Some(x) { return x }
+     let h: u64 = 0
+     for i in 0..css.COMPUTED_COUNT {
+         h = digest(h, css.computed_text(st, base.NodeId { ix:n }, p, css.computed_name(i)))
 --- a/bench/memory/package.blood
 +++ b/bench/memory/package.blood
 @@ -3,7 +3,7 @@ Package {
@@ -196,6 +207,17 @@
          }
          "DOM.querySelector" | "DOM.querySelectorAll" => {
              let a = node_param(c, mut p, v)?
+--- a/pkg/app/package.blood
++++ b/pkg/app/package.blood
+@@ -6,7 +6,7 @@ Package {
+     // The service starts and limits its page processes with system calls `std.sys` doesn't wrap.
+     ffi: Ffi { symbols: ["blood_windows_chain", "clock_getcpuclockid", "clock_gettime", "memfd_create", "pipe2", "splice", "sendfile", "getpagesize", "proc_pidinfo", "prctl", "setrlimit", "read", "write", "recv", "send", "shutdown", "close", "posix_spawn*", "waitpid", "kill", "getppid", "getpid", "fork", "dup2", "socket", "bind", "listen", "connect", "accept4", "getsockopt"] }
+     deps: [
+-        Dep { name: "webgl" }, Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "css" }, Dep { name: "engine" }, Dep { name: "net" }
++        Dep { name: "webgl" }, Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "css" }, Dep { name: "htmltext" }, Dep { name: "engine" }, Dep { name: "net" }
+         Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+         Dep { name: "print" }, Dep { name: "extract" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "raster" }, Dep { name: "fonts" }
+         Dep { name: "image", source: .Blood }
 --- a/pkg/avif/container.blood
 +++ b/pkg/avif/container.blood
 @@ -48,7 +48,7 @@ priv fn charge(mut f:File,n:u64) fails { Bad } {
@@ -310,6 +332,17 @@
      for (list, want) in [
          ("p:has(> .x)", "a"), ("p:has(.y)", "a b"), ("p:has(> .y)", "b"), ("p:has(+ .b)", "a"), ("p:has(+ .c)", "b"), ("p:has(~ .c)", "a b")
          ("p:has(+ p .y)", "a"), ("p:has(+ p > .y)", "a"), ("p:has(~ p .y)", "a"), ("p:has(+ p + .c)", "a"), ("p:has(+ p ~ .c)", "a"), ("p:has(> i .y)", "a")
+--- a/pkg/dom/dom.blood
++++ b/pkg/dom/dom.blood
+@@ -157,7 +157,7 @@ pub struct Document {
+     pub watch_places: bool = false
+     pub places: Vec<Place> = []
+     /// By atom: the first element with that `id`, in no order and in the tree or not.
+-    priv id_heads: Vec<base.NodeId> = []
++    pub id_heads: Vec<base.NodeId> = []
+     /// Documents scripts made, by the index of their node.
+     pub more: Map<u32, DocInfo> = Map.new()
+     /// A table can separate a control from the parser's form element pointer.
 --- a/pkg/engine/js/string_codecs.blood
 +++ b/pkg/engine/js/string_codecs.blood
 @@ -50,7 +50,7 @@ priv fn codec_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
@@ -341,6 +374,12 @@
          Dep { name: "raster" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "net" }
          Dep { name: "unorm" }
          Dep { name: "webcrypto" }
+@@ -14,4 +14,5 @@ Package {
+         Dep { name: "brotli", source: .Blood }
+         Dep { name: "image", source: .Blood }
+     ]
++    test_deps: [Dep { name: "print" }]
+ }
 --- a/pkg/engine/web/blob_reader.blood
 +++ b/pkg/engine/web/blob_reader.blood
 @@ -23,9 +23,9 @@ pub fn FileReaderSync_read_as_binary_string(mut rt: js.Runtime, b: Handle) -> js
@@ -366,6 +405,28 @@
          } else { images.items.push(paint.probe(move bytes)) }
          out.bm = paint.picture_bitmap(mut rt.host.db,images,0) ?? raster.Bitmap.new(0,0)
      } else if r.cls == CLS_HTML_IMAGE_ELEMENT || r.cls == CLS_SVG_IMAGE_ELEMENT || r.cls == CLS_HTML_VIDEO_ELEMENT {
+--- a/pkg/engine/web/csp.blood
++++ b/pkg/engine/web/csp.blood
+@@ -140,7 +140,7 @@ priv fn shorn(text: str, last: u8) -> str {
+ /// The nonce of an element: what a script gave it, else its attribute.
+ priv fn csp_nonce(h: Host, n: base.NodeId) -> str {
+     if n.is_none() { return "" }
+-    if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) && h.html_api.data[i.to_owned()].nonce is .Some(v) { return base.own(v) }
++    if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) && h.html_api.data[i].nonce is .Some(v) { return base.own(v) }
+     let a = h.doc.atoms.find("nonce") ?? return ""
+     base.own(attr_or_empty(h.doc, n, a))
+ }
+--- a/pkg/engine/web/css_style.blood
++++ b/pkg/engine/web/css_style.blood
+@@ -261,7 +261,7 @@ pub fn CSSStyleProperties_named_keys(this: Handle) -> Vec<str> {
+ /// Names seen once are answered from a table by key, without making text of them. The key's string
+ /// is rooted, so its number can't come to mean another name.
+ priv fn style_key(mut rt: js.Runtime, key: js.Key) -> u16 {
+-    if rt.host.bindings.style_names.get_view(key.bits) is .Some(p) { return p.to_owned() }
++    if rt.host.bindings.style_names.get_view(key.bits) is .Some(p) { return p }
+     let p = style_name(rt.key_text(key))
+     if p != 0 || rt.host.bindings.style_names.len() < 4096 {
+         let _ = rt.root(rt.key_value(key))
 --- a/pkg/engine/web/doc_markup_stream.blood
 +++ b/pkg/engine/web/doc_markup_stream.blood
 @@ -53,5 +53,5 @@ priv fn fill_document(mut rt: js.Runtime, doc: base.NodeId, text: str) {
@@ -375,6 +436,26 @@
 -    if !text.is_empty() { parse_into(mut rt, doc, text, html.Options { shadow_roots: false }) }
 +    if !text.is_empty() { parse_into(mut rt, doc, text, htmltext.Options { shadow_roots: false }) }
  }
+--- a/pkg/engine/web/dom_custom.blood
++++ b/pkg/engine/web/dom_custom.blood
+@@ -140,7 +140,7 @@ priv fn lifecycle(mut rt: js.Runtime, proto: js.Value, i: u64) -> js.Value fails
+ 
+ pub fn CustomElementRegistry_get(rt: js.Runtime, this: Ref, name: str) -> js.Value {
+     let .Some(a) = rt.host.doc.atoms.find(name) else { return js.UNDEFINED }
+-    if rt.host.dom.custom.by_name.get_view(registry_key(this.ix, a)) is .Some(i) { rt.host.dom.custom.defs[i.to_owned()].ctor } else { js.UNDEFINED }
++    if rt.host.dom.custom.by_name.get_view(registry_key(this.ix, a)) is .Some(i) { rt.host.dom.custom.defs[i].ctor } else { js.UNDEFINED }
+ }
+ pub fn CustomElementRegistry_get_name(rt: js.Runtime, this: Ref, ctor: js.Value) -> Option<str> {
+     for i in 0..rt.host.dom.custom.defs.len() {
+@@ -167,7 +167,7 @@ pub fn CustomElementRegistry_upgrade(mut rt: js.Runtime, this: Ref, root: base.N
+ 
+ // Finding definitions
+ 
+-priv fn definition_named(s: CustomState, registry: u32, a: base.Atom) -> Option<u32> { if s.by_name.get_view(registry_key(registry, a)) is .Some(i) { .Some(i.to_owned()) } else { .None } }
++priv fn definition_named(s: CustomState, registry: u32, a: base.Atom) -> Option<u32> { if s.by_name.get_view(registry_key(registry, a)) is .Some(i) { .Some(i) } else { .None } }
+ 
+ /// "Look up a custom element definition" for a tag and an `is` value.
+ priv fn look_up(s: CustomState, registry: u32, local: base.Atom, is: base.Atom) -> Option<u32> {
 --- a/pkg/engine/web/dom_markup.blood
 +++ b/pkg/engine/web/dom_markup.blood
 @@ -9,7 +9,7 @@ priv fn markup_scripting(rt: js.Runtime) -> bool {
@@ -459,6 +540,28 @@
  
  pub struct XMLSerializer {}
  pub fn XMLSerializer_new(mut rt: js.Runtime) -> Handle { add_xml_serializer(mut rt, XMLSerializer {}) }
+--- a/pkg/engine/web/dom_mutate.blood
++++ b/pkg/engine/web/dom_mutate.blood
+@@ -208,7 +208,7 @@ priv fn clear_detached_modals(mut h: Host) {
+     }
+     for at in removed {
+         html_flag(mut h.doc, at, dom.F_MODAL, false)
+-        if h.html_api.fields.get_view(html_key(h, at)) is .Some(i) { h.html_api.data[i.to_owned()].modal = false }
++        if h.html_api.fields.get_view(html_key(h, at)) is .Some(i) { h.html_api.data[i].modal = false }
+     }
+ }
+ 
+--- a/pkg/engine/web/dom_query.blood
++++ b/pkg/engine/web/dom_query.blood
+@@ -28,7 +28,7 @@ priv fn plain_name(b: [u8]) -> bool {
+ 
+ /// The place in `compiled` of a parsed selector.
+ priv fn compile(mut rt: js.Runtime, text: str) -> u32 fails { js.Throw } {
+-    if rt.host.dom.selectors.get_view(text) is .Some(i) { return i.to_owned() }
++    if rt.host.dom.selectors.get_view(text) is .Some(i) { return i }
+     let s = text.trim()
+     let c = Compiled { simple: .No, atom: base.NO_ATOM, list: css.SelectorList.empty() }
+     if s == "*" {
 --- a/pkg/engine/web/dom_sanitize.blood
 +++ b/pkg/engine/web/dom_sanitize.blood
 @@ -187,7 +187,7 @@ pub fn Element_set_html(mut rt: js.Runtime, this: base.NodeId, text: str, option
@@ -470,6 +573,17 @@
      sanitize(mut rt, doc, s, 0)
      doc
  }
+--- a/pkg/engine/web/dom_select.blood
++++ b/pkg/engine/web/dom_select.blood
+@@ -158,7 +158,7 @@ pub fn Selection_to_string(rt: js.Runtime, this: Handle) -> str {
+     let n = input_focused(rt.host)
+     if n.is_some() && html_tag(rt.host.doc, n) is "input" | "textarea" {
+         if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) {
+-            let f: view FieldState = rt.host.html_api.data[i.to_owned()]
++            let f: view FieldState = rt.host.html_api.data[i]
+             if f.start != f.end {
+                 let text = units_slice(edit_value(rt, n), f.start, f.end)
+                 if input_type(rt.host.doc, n) != "password" { return text }
 --- a/pkg/engine/web/dom_tests.blood
 +++ b/pkg/engine/web/dom_tests.blood
 @@ -8,7 +8,7 @@ priv const HELPERS: str = "function J(...a) { let s = ''; for (let i = 0; i < a.
@@ -537,6 +651,132 @@
      /// Nodes below this index have been looked at for things to load.
      pub seen: u32 = 0
      /// Bytes of a document that isn't parsed as it comes: images, text, JSON.
+--- a/pkg/engine/web/html_forms.blood
++++ b/pkg/engine/web/html_forms.blood
+@@ -207,7 +207,7 @@ pub fn HTMLOutputElement_type() -> str { "output" }
+ pub fn HTMLOutputElement_value(d: dom.Document, this: base.NodeId) -> str { d.text_content(this) }
+ pub fn HTMLOutputElement_default_value(rt: js.Runtime, this: base.NodeId) -> str {
+     if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(ix) {
+-        let f = rt.host.html_api.data[ix.to_owned()]
++        let f = rt.host.html_api.data[ix]
+         if f.dirty { return f.value.clone() }
+     }
+     rt.host.doc.text_content(this)
+--- a/pkg/engine/web/html_frame.blood
++++ b/pkg/engine/web/html_frame.blood
+@@ -78,7 +78,7 @@ priv fn frame_access(h: Host, a: u32, b: u32) -> bool {
+ 
+ priv fn frame_for(mut rt: js.Runtime, n: base.NodeId) -> u32 {
+     if !connected(rt.host.doc, n) { return NO_SLOT }
+-    if rt.host.view.frames.get_view(n.ix) is .Some(i) { return i.to_owned() }
++    if rt.host.view.frames.get_view(n.ix) is .Some(i) { return i }
+     // A script can observe a parser-created iframe before the next scan.
+     if rt.host.o.scripts || rt.host.o.visuals { add_frame(mut rt.host, n) }
+     else if has_html(rt.host.doc, n, "srcdoc") || ha(rt.host.doc, n, "src") == "" {
+--- a/pkg/engine/web/html_heap.blood
++++ b/pkg/engine/web/html_heap.blood
+@@ -8,7 +8,7 @@ pub struct FrameBridge {
+     /// The heap and unit of a script that is running in a frame and will be shared after: `js.Runtime.eval_frame_script`.
+     pub publishing_heap: u32 = NO_SLOT
+     pub publishing_unit: u32 = NO_SLOT
+-    priv syntax: FrameSyntax = FrameSyntax {}
++    pub syntax: FrameSyntax = FrameSyntax {}
+     pub solo: bool = false
+     pub positions: Vec<u32> = []
+     pub depth: u32 = 0
+--- a/pkg/engine/web/html_inputs.blood
++++ b/pkg/engine/web/html_inputs.blood
+@@ -163,7 +163,7 @@ pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> str {
+         return ""
+     }
+     if !input_default_mode(t) && rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) {
+-        let f = rt.host.html_api.data[i.to_owned()]
++        let f = rt.host.html_api.data[i]
+         if f.dirty { return input_clean(rt.host.doc, this, t, f.value) }
+     }
+     input_clean(rt.host.doc, this, t, base.own(ha(rt.host.doc, this, "value")))
+@@ -228,7 +228,7 @@ pub fn HTMLTextAreaElement_set_default_value(mut rt: js.Runtime, this: base.Node
+ priv fn html_lf(s: str) -> str { s.replace("\r\n", "\n").replace("\r", "\n") }
+ pub fn HTMLTextAreaElement_value(rt: js.Runtime, this: base.NodeId) -> str {
+     if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) {
+-        let f = rt.host.html_api.data[i.to_owned()]
++        let f = rt.host.html_api.data[i]
+         if f.dirty { return f.value.clone() }
+     }
+     html_lf(child_text(rt.host.doc, this))
+@@ -280,7 +280,7 @@ pub fn HTMLInputElement_set_checked(mut d: dom.Document, this: base.NodeId, valu
+     html_flag(mut d, this, dom.F_CHECKED, value)
+ }
+ pub fn HTMLInputElement_indeterminate(rt: js.Runtime, this: base.NodeId) -> bool {
+-    if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) { return rt.host.html_api.data[i.to_owned()].indeterminate }
++    if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) { return rt.host.html_api.data[i].indeterminate }
+     false
+ }
+ pub fn HTMLInputElement_set_indeterminate(mut rt: js.Runtime, this: base.NodeId, value: bool) {
+@@ -290,12 +290,12 @@ pub fn HTMLInputElement_set_indeterminate(mut rt: js.Runtime, this: base.NodeId,
+ 
+ priv fn input_files(rt: js.Runtime, n: base.NodeId) -> Handle {
+     let .Some(ix) = rt.host.html_api.fields.get_view(html_key(rt.host, n)) else { return NO_HANDLE }
+-    let .Some(root) = rt.host.html_api.data[ix.to_owned()].files else { return NO_HANDLE }
++    let .Some(root) = rt.host.html_api.data[ix].files else { return NO_HANDLE }
+     Handle { ix: unwrap(rt, rt.rooted(root)).ix }
+ }
+ priv fn clear_files(mut rt: js.Runtime, n: base.NodeId) {
+     let .Some(ix) = rt.host.html_api.fields.get_view(html_key(rt.host, n)) else { return }
+-    let i = ix.to_owned()
++    let i = ix
+     if rt.host.html_api.data[i].files is .Some(r) {
+         rt.unroot(r)
+         rt.host.html_api.data[i].files = .None
+@@ -382,7 +382,7 @@ priv fn html_clone_values(mut h: Host, from: base.NodeId, to: base.NodeId, deep:
+     while a.is_some() && b.is_some() {
+         let t: view str = html_tag(h.doc, a)
+         if (t is "input" | "textarea") && h.html_api.fields.get_view(html_key(h, a)) is .Some(ix) {
+-            let old = ix.to_owned()
++            let old = ix
+             if h.html_api.data[old].indeterminate {
+                 let i = field_ix(mut h, b)
+                 h.html_api.data[i].indeterminate = true
+--- a/pkg/engine/web/html_interactive.blood
++++ b/pkg/engine/web/html_interactive.blood
+@@ -10,7 +10,7 @@ priv fn html_toggle_event(mut rt: js.Runtime, n: base.NodeId, before: bool, open
+ 
+ pub fn HTMLDialogElement_return_value(rt: js.Runtime, this: base.NodeId) -> str {
+     let .Some(ix) = rt.host.html_api.fields.get_view(html_key(rt.host, this)) else { return "" }
+-    rt.host.html_api.data[ix.to_owned()].return_value.clone()
++    rt.host.html_api.data[ix].return_value.clone()
+ }
+ pub fn HTMLDialogElement_set_return_value(mut rt: js.Runtime, this: base.NodeId, value: str) {
+     let i = field_ix(mut rt.host, this)
+@@ -19,7 +19,7 @@ pub fn HTMLDialogElement_set_return_value(mut rt: js.Runtime, this: base.NodeId,
+ pub fn HTMLDialogElement_closed_by(rt: js.Runtime, this: base.NodeId) -> str {
+     let key = lower(ha(rt.host.doc, this, "closedby"))
+     if key is "any" | "none" | "closerequest" { return key }
+-    if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) && rt.host.html_api.data[i.to_owned()].modal && has_html(rt.host.doc, this, "open") { return "closerequest" }
++    if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) && rt.host.html_api.data[i].modal && has_html(rt.host.doc, this, "open") { return "closerequest" }
+     "none"
+ }
+ priv fn dialog_show(mut rt: js.Runtime, n: base.NodeId, modal: bool) fails { js.Throw } {
+@@ -76,7 +76,7 @@ priv fn dialog_light_dismiss(mut rt: js.Runtime, n: base.NodeId) {
+ pub fn PopoverTargetAttributes_popover_target_element(rt: js.Runtime, this: base.NodeId) -> base.NodeId {
+     if !has_html(rt.host.doc, this, "popovertarget") { return base.NO_NODE }
+     let id: view str = ha(rt.host.doc, this, "popovertarget")
+-    if id == "" && rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) { return rt.host.html_api.data[i.to_owned()].pop_target }
++    if id == "" && rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) { return rt.host.html_api.data[i].pop_target }
+     html_by_id(rt.host.doc, this, id)
+ }
+ pub fn PopoverTargetAttributes_set_popover_target_element(mut rt: js.Runtime, this: base.NodeId, v: base.NodeId) {
+--- a/pkg/engine/web/html_media.blood
++++ b/pkg/engine/web/html_media.blood
+@@ -73,7 +73,7 @@ pub struct HtmlMedia {
+ }
+ priv fn media_ix(mut h: Host, n: base.NodeId) -> u32 {
+     let key = html_key(h, n)
+-    if h.html_api.media_ix.get_view(key) is .Some(i) { return i.to_owned() }
++    if h.html_api.media_ix.get_view(key) is .Some(i) { return i }
+     let i = h.html_api.media.len().to_u32()
+     h.html_api.media_ix.insert(key, i)
+     h.html_api.media.push(HtmlMedia { node: n, muted: has_html(h.doc, n, "muted") })
 --- a/pkg/engine/web/html_select.blood
 +++ b/pkg/engine/web/html_select.blood
 @@ -310,7 +310,7 @@ priv fn sync_choice(mut d: dom.Document, select: base.NodeId, structural: bool)
@@ -548,6 +788,70 @@
  }
  
  priv fn select_tree_changed(mut d: dom.Document, n: base.NodeId) {
+--- a/pkg/engine/web/html_selection.blood
++++ b/pkg/engine/web/html_selection.blood
+@@ -10,7 +10,7 @@ priv fn control_text(rt: js.Runtime, n: base.NodeId) -> str {
+ 
+ priv fn selection(rt: js.Runtime, n: base.NodeId) -> (u32, u32, str) {
+     let .Some(ix) = rt.host.html_api.fields.get_view(html_key(rt.host, n)) else { return (0, 0, "none") }
+-    let f = rt.host.html_api.data[ix.to_owned()]
++    let f = rt.host.html_api.data[ix]
+     let len = html_units(control_text(rt, n))
+     (std.num.min(len, f.start), std.num.min(len, f.end), f.direction.clone())
+ }
+--- a/pkg/engine/web/html_semantics.blood
++++ b/pkg/engine/web/html_semantics.blood
+@@ -100,7 +100,7 @@ pub fn HTMLButtonElement_command(d: dom.Document, this: base.NodeId) -> str {
+ pub fn HTMLButtonElement_command_for_element(rt: js.Runtime, this: base.NodeId) -> base.NodeId {
+     if !has_html(rt.host.doc, this, "commandfor") { return base.NO_NODE }
+     let id: view str = ha(rt.host.doc, this, "commandfor")
+-    if id == "" && rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) { return rt.host.html_api.data[i.to_owned()].command_target }
++    if id == "" && rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) { return rt.host.html_api.data[i].command_target }
+     html_by_id(rt.host.doc, this, id)
+ }
+ pub fn HTMLButtonElement_set_command_for_element(mut rt: js.Runtime, this: base.NodeId, value: base.NodeId) {
+--- a/pkg/engine/web/html_state.blood
++++ b/pkg/engine/web/html_state.blood
+@@ -73,7 +73,7 @@ priv fn html_key(h: Host, n: base.NodeId) -> u64 { (h.at.to_u64() << 32) | n.ix.
+ 
+ priv fn field_ix(mut h: Host, n: base.NodeId) -> u32 {
+     let k = html_key(h, n)
+-    if h.html_api.fields.get_view(k) is .Some(i) { return i.to_owned() }
++    if h.html_api.fields.get_view(k) is .Some(i) { return i }
+     let i = h.html_api.data.len().to_u32()
+     h.html_api.fields.insert(k, i)
+     h.html_api.data.push(FieldState {})
+--- a/pkg/engine/web/html_submit.blood
++++ b/pkg/engine/web/html_submit.blood
+@@ -11,7 +11,7 @@ pub fn HTMLFormElement_reset(mut rt: js.Runtime, this: base.NodeId) {
+         if n == rt.host.events.input.edited { rt.host.events.input.edited = base.NO_NODE }
+         if html_custom_control(rt.host.doc, n) { enqueue_call(mut rt, n, CB_FORM_RESET); continue }
+         if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(ix) {
+-            let k = ix.to_owned()
++            let k = ix
+             clear_files(mut rt, n)
+             if html_tag(rt.host.doc, n) == "output" && rt.host.html_api.data[k].dirty {
+                 let s = std.mem.take(mut rt.host.html_api.data[k].value)
+@@ -70,7 +70,7 @@ pub fn html_entries(rt: js.Runtime, form: base.NodeId, submitter: base.NodeId) -
+         let name: view str = ha(rt.host.doc, n, "name")
+         if html_custom_control(rt.host.doc, n) {
+             if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) {
+-                if rt.host.html_api.data[i.to_owned()].form_value is .Some(r) {
++                if rt.host.html_api.data[i].form_value is .Some(r) {
+                     let v = rt.rooted(r)
+                     if !v.is_nullish() && (name != "" || unwrap(rt, v).cls == CLS_FORM_DATA) {
+                         out.push(HtmlEntry { key: base.own(name), value: "", custom: v })
+@@ -87,8 +87,8 @@ pub fn html_entries(rt: js.Runtime, form: base.NodeId, submitter: base.NodeId) -
+                 let x = 0i32
+                 let y = 0i32
+                 if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) {
+-                    x = rt.host.html_api.data[i.to_owned()].spot_x
+-                    y = rt.host.html_api.data[i.to_owned()].spot_y
++                    x = rt.host.html_api.data[i].spot_x
++                    y = rt.host.html_api.data[i].spot_y
+                 }
+                 out.push(HtmlEntry { key: "${prefix}x", value: "$x" })
+                 out.push(HtmlEntry { key: "${prefix}y", value: "$y" })
 --- a/pkg/engine/web/html_tests.blood
 +++ b/pkg/engine/web/html_tests.blood
 @@ -2,7 +2,7 @@ namespace web
@@ -559,6 +863,41 @@
      d.url = "https://example.test/dir/page"
      rt.host.doc = move d
      for i in 0..rt.host.doc.nodes.len() {
+--- a/pkg/engine/web/html_validation.blood
++++ b/pkg/engine/web/html_validation.blood
+@@ -87,11 +87,11 @@ priv fn control_pattern(pattern: str, values: [str]) -> bool {
+ priv fn validation_flags(rt: js.Runtime, n: base.NodeId) -> u32 {
+     let bits: u32 = 0
+     if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) {
+-        if rt.host.html_api.data[i.to_owned()].attached { return rt.host.html_api.data[i.to_owned()].validity_bits }
+-        if !rt.host.html_api.data[i.to_owned()].error.is_empty() { bits |= CUSTOM_ERROR }
++        if rt.host.html_api.data[i].attached { return rt.host.html_api.data[i].validity_bits }
++        if !rt.host.html_api.data[i].error.is_empty() { bits |= CUSTOM_ERROR }
+     }
+     if value_missing(rt, n) { bits |= MISSING_VALUE }
+-    if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) && rt.host.html_api.data[i.to_owned()].user_edited {
++    if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) && rt.host.html_api.data[i].user_edited {
+         if !rt.host.doc.is_element(n, base.atom.INPUT) || input_type(rt.host.doc, n) != "number" {
+             let length = html_units(control_text(rt, n))
+             let max = web.bind.integer(ha(rt.host.doc, n, "maxlength")) ?? -1
+@@ -99,7 +99,7 @@ priv fn validation_flags(rt: js.Runtime, n: base.NodeId) -> u32 {
+             if max >= 0 && length > max.to_u32() { bits |= TOO_LONG }
+             if min > 0 && length != 0 && length < min.to_u32() { bits |= TOO_SHORT }
+         }
+-        if rt.host.html_api.data[i.to_owned()].bad_input { bits |= BAD_INPUT }
++        if rt.host.html_api.data[i].bad_input { bits |= BAD_INPUT }
+     }
+     if !rt.host.doc.is_element(n, base.atom.INPUT) { return bits }
+     let t = input_type(rt.host.doc, n)
+@@ -156,7 +156,7 @@ priv fn validation_text(rt: js.Runtime, n: base.NodeId) -> str {
+     let bits = validation_flags(rt, n)
+     if bits == 0 { return "" }
+     if (bits & CUSTOM_ERROR != 0 || html_custom_control(rt.host.doc, n)) && rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) {
+-        return rt.host.html_api.data[i.to_owned()].error.clone()
++        return rt.host.html_api.data[i].error.clone()
+     }
+     if bits & MISSING_VALUE != 0 { return "Please fill out this field." }
+     if bits & BAD_TYPE != 0 { return "Please enter a valid value." }
 --- a/pkg/engine/web/images_decide_tests.blood
 +++ b/pkg/engine/web/images_decide_tests.blood
 @@ -149,7 +149,7 @@ test "asking for the same picture again loads it again, but not for ever" {
@@ -630,6 +969,15 @@
      let root = h.doc.root
 --- a/pkg/engine/web/loader_images.blood
 +++ b/pkg/engine/web/loader_images.blood
+@@ -285,7 +285,7 @@ priv fn readable_picture(mut h: Host, url: str, priority: net.Priority, credenti
+ priv fn want_picture(mut h: Host, url: str, priority: net.Priority, mode: net.Mode = .NoCors, credentials: net.Credentials = .Include, reader: str = "", key: str = "", rule: str = "") -> u32 {
+     let name = if key.is_empty() { url } else { key }
+     if h.image_ix.get_view(name) is .Some(known) {
+-        let ix = known.to_owned()
++        let ix = known
+         if h.images[ix].state is .Done { h.view.ready_images.insert(ix) }
+         // An eager consumer of a preload takes over the load obligation.
+         if h.view.passive_images.remove(ix) { h.view.pending += 1 }
 @@ -310,7 +310,7 @@ priv fn image_arrived(mut h: Host, ix: u32, move bytes: Option<Vec<u8>>, content
      if move bytes is .Some(b) {
          let type_hint = sniff(b)
@@ -639,6 +987,15 @@
              if svg_document_root(d).is_some() {
                  h.images[ix].svg = true
                  embedded_pictures(mut h, d)
+@@ -394,7 +394,7 @@ priv fn embedded_bytes(url: str) -> Option<Vec<u8>> {
+ priv fn put_picture(mut h: Host, ix: u32, move p: paint.Picture) {
+     let url = base.own(h.images[ix].name())
+     if h.pictures.by_url.get_view(url) is .Some(at) {
+-        h.pictures.items[at.to_owned()] = move p
++        h.pictures.items[at] = move p
+         return
+     }
+     let k = h.pictures.items.len().to_u32()
 --- a/pkg/engine/web/loader_preload.blood
 +++ b/pkg/engine/web/loader_preload.blood
 @@ -16,7 +16,7 @@ pub struct Speculation {
@@ -710,6 +1067,17 @@
  
  pub fn Page.title(p: Page) -> str {
      let t = p.host.doc.find(p.host.doc.root, base.atom.TITLE)
+--- a/pkg/engine/web/page_render.blood
++++ b/pkg/engine/web/page_render.blood
+@@ -634,7 +634,7 @@ priv fn map_pictures(mut h: Host) {
+     let density: Map<u32,f32> = Map.new()
+     h.view.images.for_each { node, use =>
+         if h.pictures.by_url.get_view(h.images[use.ix].name()) is .Some(at) {
+-            shown.push((node, at.to_owned()))
++            shown.push((node, at))
+             if use.density != 1.0 { density.insert(node,use.density) }
+         }
+     }
 --- a/pkg/engine/web/parser_events_tests.blood
 +++ b/pkg/engine/web/parser_events_tests.blood
 @@ -88,7 +88,7 @@ test "markup: elements around a drawing that capture load hear it" {
@@ -837,6 +1205,26 @@
 +        assert htmltext.decode([0xa6,0xd9,0xfe,0x7e,0xfe,0xa0],name) == "\u{fe10}\u{9fb9}\u{9fbb}"
      }
  }
+--- a/pkg/engine/web/win_journal.blood
++++ b/pkg/engine/web/win_journal.blood
+@@ -52,7 +52,7 @@ priv fn history_input_value(h: Host, n: base.NodeId) -> str {
+     let t = input_type(h.doc, n)
+     if (t == "radio" || t == "checkbox") && !has_html(h.doc, n, "value") { return "on" }
+     if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
+-        let f = h.html_api.data[i.to_owned()]
++        let f = h.html_api.data[i]
+         if f.dirty { return input_clean(h.doc, n, t, f.value) }
+     }
+     input_clean(h.doc, n, t, base.own(ha(h.doc, n, "value")))
+@@ -60,7 +60,7 @@ priv fn history_input_value(h: Host, n: base.NodeId) -> str {
+ 
+ priv fn history_textarea_value(h: Host, n: base.NodeId) -> str {
+     if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
+-        let f = h.html_api.data[i.to_owned()]
++        let f = h.html_api.data[i]
+         if f.dirty { return f.value.clone() }
+     }
+     html_lf(child_text(h.doc, n))
 --- a/pkg/engine/web/win_manifest.blood
 +++ b/pkg/engine/web/win_manifest.blood
 @@ -2,7 +2,7 @@
@@ -1277,6 +1665,20 @@
      if c.resuming { c.unsure = true }
      c.reaches.insert(key,0.0)
      let out = if c.has(b,W_INLINE) { c.turned_lines(b,h) } else { c.turned_blocks(b,std.f32.NAN,h) }
+--- a/pkg/net/psl.blood
++++ b/pkg/net/psl.blood
+@@ -35,3 +35,11 @@ pub fn site_of(host: str) -> str from {} {
+     while at > 0 && host.byte(at - 1) != '.' { at -= 1 }
+     net.own(host[at..])
+ }
++
++/// Ports are not part of a schemeful site. Opaque contexts cannot access
++/// the partitioned jar.
++pub fn cookie_site(url: str) -> str {
++    let u = std.url.parse(url) ?? return ""
++    if !(u.scheme is "http" | "https") || u.host == "" { return "" }
++    "${u.scheme}://${site_of(u.host)}"
++}
 --- a/pkg/netio/h2.blood
 +++ b/pkg/netio/h2.blood
 @@ -410,6 +410,7 @@ priv fn H2.head(mut h: H2, mut out: std.bytes.Bytes) -> Option<H2Event> fails {
@@ -1298,6 +1700,50 @@
      needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
      let settings = host_paths(config)
      let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+--- a/pkg/netio/jar.blood
++++ b/pkg/netio/jar.blood
+@@ -13,14 +13,6 @@ pub fn Jar.new() -> Jar { Jar { list: [] } }
+ /// mutations still have to reach the front, even if the snapshot arrived first.
+ pub fn Jar.clear(mut jar: Jar) { jar.list.clear() }
+ 
+-/// Ports are not part of a schemeful site. Opaque contexts cannot access
+-/// the partitioned jar.
+-pub fn cookie_site(url: str) -> str {
+-    let u = std.url.parse(url) ?? return ""
+-    if !(u.scheme is "http" | "https") || u.host == "" { return "" }
+-    "${u.scheme}://${site_of(u.host)}"
+-}
+-
+ priv fn matches_domain(host: str, domain: str) -> bool {
+     host == domain || (host.len() > domain.len() && host.ends_with(domain)
+         && host.byte(host.len() - domain.len() - 1) == '.' && host_ip(host) is .None)
+@@ -46,7 +38,7 @@ priv fn valid_cookie(c: Cookie) -> bool {
+     if c.domain.is_empty() || c.domain.len() > 254 || c.domain.starts_with(".") || c.domain.contains("..") || unsafe_field(c.domain) { return false }
+     if !c.host_only && (suffix(c.domain) == 0 || host_ip(c.domain) is .Some(_)) { return false }
+     if (c.partition != "" || c.same_site == "None") && !c.secure { return false }
+-    if c.partition != "" && cookie_site(c.partition) != c.partition { return false }
++    if c.partition != "" && net.cookie_site(c.partition) != c.partition { return false }
+     // A cookie without a name must not pass for one with a protected name: only its value is sent.
+     let n = net.lower(if c.name.is_empty() { c.value } else { c.name })
+     if c.name.is_empty() { return !(n.starts_with("__host-") || n.starts_with("__secure-") || n.starts_with("__http-")) }
+@@ -196,7 +188,7 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
+         match key {
+             "secure" => c.secure = true
+             "partitioned" => {
+-                c.partition = cookie_site(top)
++                c.partition = net.cookie_site(top)
+                 c.cross_site_ancestor = ancestor
+                 if c.partition == "" { return }
+             }
+@@ -237,7 +229,7 @@ pub fn Jar.header(jar: Jar, u: std.url.Url, rel: SiteRel, nav: bool, now: i64, s
+     for i in 0..jar.list.len() {
+         let c = jar.list[i]
+         if c.partition != "" {
+-            if site.is_none() { site = .Some(cookie_site(top)) }
++            if site.is_none() { site = .Some(net.cookie_site(top)) }
+             if c.cross_site_ancestor != ancestor || !(site is .Some(key) && c.partition == key) { continue }
+         }
+         if stale(c, now) || (script && c.http_only) || (c.secure && !is_trustworthy(u)) { continue }
 --- a/pkg/paint/decode_jobs.blood
 +++ b/pkg/paint/decode_jobs.blood
 @@ -61,9 +61,9 @@ priv fn plan_decodes(cache:Cache,v:View,page:base.Rect) -> Vec<DecodeJob> {
@@ -1334,6 +1780,19 @@
          if ix < v.images.items.len() && !(v.images.items[ix] is .Broken) {
              paint_object(mut p, mut db, v, b, area, ix)
              // Data that breaks off after a good header leaves an empty box, without the icon.
+--- a/pkg/paint/reel.blood
++++ b/pkg/paint/reel.blood
+@@ -756,7 +756,9 @@ priv fn paint_pinned(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, bas
+     let top = std.f32.floor(v.shown.y * v.scale + 0.5).to_i32()
+     // In another box that stays, it moves as that does.
+     if p.c.reel.fixed || !p.c.reel.is_plain() {
+-        if !p.c.reel.fixed && rows.0 <= top && top <= rows.1 { p.locked = true }
++        // A little before it stops, too: the window must not get there on its own.
++        let near = (v.shown.h * v.scale / 4.0).to_i32()
++        if !p.c.reel.fixed && rows.0 <= top + near && top <= rows.1 + near { p.locked = true }
+         paint_item(mut p, mut db, v, ix, base_box)
+         return
+     }
 --- a/pkg/paint/svg_text_pattern_tests.blood
 +++ b/pkg/paint/svg_text_pattern_tests.blood
 @@ -11,7 +11,7 @@ priv fn striped(name:str) -> (u32,u32) {
@@ -1503,6 +1962,15 @@
          Dep { name: "net" }
 --- a/tests/stylespeed/main.blood
 +++ b/tests/stylespeed/main.blood
+@@ -11,7 +11,7 @@ priv fn digest(h: u64, bytes: [u8]) -> u64 {
+ }
+ 
+ priv fn style_hash(st: css.Styles, n: u32, p: css.Pseudo, id: u32, mut seen: Map<u32,u64>) -> u64 {
+-    if seen.get_view(id) is .Some(x) { return x.to_owned() }
++    if seen.get_view(id) is .Some(x) { return x }
+     let h: u64 = 0
+     for i in 0..css.COMPUTED_COUNT {
+         h = digest(h, css.computed_text(st, base.NodeId { ix:n }, p, css.computed_name(i)))
 @@ -77,7 +77,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
      if mode == "--parse" {
          for i in 0..=count {
@@ -1532,6 +2000,16 @@
          Dep { name: "paint" }, Dep { name:"raster" }, Dep { name:"image",source:.Blood }
          Dep { name: "layout" }, Dep { name: "fonts" }
      ]
+--- a/tests/test262/package.blood
++++ b/tests/test262/package.blood
+@@ -1,6 +1,6 @@
+ Package {
+     name: "jsprobe"
+     entry: "jsprobe.main"
+-    caps: [.Fs, .Stdio, .Env]
++    caps: [.Fs, .Stdio, .Env, .Process]
+     deps: [Dep { name: "engine" }, Dep { name: "net" }]
+ }
 --- a/workspace.blood
 +++ b/workspace.blood
 @@ -21,9 +21,9 @@ Workspace {

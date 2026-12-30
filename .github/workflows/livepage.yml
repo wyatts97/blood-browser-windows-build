@@ -7,6 +7,7 @@ on:
 permissions: {}
 
 env:
+  BLOOD_CACHE_DIR: /home/runner/compiler-work
   # Blood Browser v0.1.12. The commit is pinned, because a tag can be moved.
   ENGINE_COMMIT: fd4887d2df48e83064c142f948ff26bc97c452b9
 
@@ -46,6 +47,12 @@ jobs:
           sh "$installer" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version | grep -F "blood $version "
+      - name: Take the compiler's work of the last build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/compiler-work
+          key: compiler-work-${{ github.run_id }}
+          restore-keys: compiler-work-
       - name: Check and test the program's own code
         run: |
           blood pkg fetch
@@ -68,6 +75,13 @@ jobs:
             grep -E 'Elapsed|Maximum resident|Exit status|terminated' "$RUNNER_TEMP/time.txt" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           free -h
+      - name: Size of the compiler's work
+        run: du -sh ~/compiler-work | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the compiler's work for the next build
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/compiler-work
+          key: compiler-work-${{ github.run_id }}
       - name: Link
         run: |
           mkdir out
