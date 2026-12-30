@@ -132,6 +132,7 @@ fn serve(move io: net.Handle, memory: u64, bytes: u64) needs { std.sys.Stdio, st
         let drawing = fork { draw(orders, pictures, drawn, memory, bytes) }
         let p = web.Page.open(move io, web.PageOptions { scripts: true, standalone: true })
         p.host.tools.live = true
+        p.host.io.diary.on = true
         p.host.tools.glass.on = true
         p.host.tools.draw_with(orders.sink())
         let _ = p.set_content("", "about:blank")
@@ -339,6 +340,24 @@ fn files(mut l: Live, mut p: web.Page) needs { std.sys.Stdio } {
     }
 }
 
+/// What a person can send to whoever looks for a fault: addresses, how each request ended, and the scripts' errors.
+fn hand_over_report(mut l: Live, mut p: web.Page) needs { std.sys.Stdio } {
+    p.host.enter(p.top)
+    let o = std.bytes.Bytes.new()
+    o.push_str("A page's report. It names every address the page asked for, which can tell what you searched for or read.\r\n\r\n")
+    o.push_str("Page: ${p.host.doc.url}\r\n\r\nWhat its scripts said:\r\n")
+    for note in p.host.notes { o.push_str(note); o.push_str("\r\n") }
+    o.push_str("\r\nRequests, in milliseconds since the tab opened:\r\n")
+    for line in p.host.io.diary.lines { o.push_str(line); o.push_str("\r\n") }
+    let id = p.host.io.fresh_id()
+    let bytes = o.view_of().to_vec()
+    say_file(mut l.out, id.raw, bytes.len(), "", "", "page report.txt")
+    send(l)
+    pass_on(mut l, id.raw, bytes)
+    say_ended(mut l.out, id.raw, "")
+    send(l)
+}
+
 fn pass_on(mut l: Live, id: u64, bytes: [u8]) needs { std.sys.Stdio } {
     let at: u64 = 0
     while at < bytes.len() {
@@ -526,6 +545,7 @@ fn act(mut l: Live, mut p: web.Page, move c: Command) needs { std.sys.Stdio, Nat
             send(l)
             l.out.clear()
         }
+        .Report => hand_over_report(mut l, mut p)
         .Drawn => p.host.tools.glass.waiting = false
         .Rolled { top, x, y, dy } => {
             l.rolling = true

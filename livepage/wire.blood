@@ -33,6 +33,8 @@ pub enum Command {
     Visible(bool)
     /// Frees memory, one bit for each way (`tidy` in main.blood), and tells what is used.
     Tidy(u8)
+    /// Asks for what went wrong on the page, which comes as a file.
+    Report
     /// `again` for the next place, else from the one selected now. Answered with `say_found`.
     Find { text: str, back: bool, again: bool }
     /// Cookies that other tabs got.
@@ -128,6 +130,7 @@ pub fn decode(b: [u8]) -> Command fails { BadMessage } {
         11 => .Quit
         12 => .Visible(get_u8(b, mut r)? != 0)
         13 => .Tidy(get_u8(b, mut r)?)
+        22 => .Report
         14 => .Find { text: get_text(b, mut r)?, back: get_u8(b, mut r)? != 0, again: get_u8(b, mut r)? != 0 }
         16 => .CancelFile(get_number(b, mut r, 8)?)
         18 => .ScrollTo(get_f32(b, mut r)?)

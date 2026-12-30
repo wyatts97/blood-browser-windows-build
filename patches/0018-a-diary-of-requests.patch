@@ -1,0 +1,96 @@
+--- a/pkg/net/judge.blood
++++ b/pkg/net/judge.blood
+@@ -15,6 +15,7 @@ pub fn Handle.tell(h: Handle, move message: Vec<u8>) { if h.judge is .Some(out)
+ 
+ /// Send a request, or ask about it first.
+ priv fn ask_or_send(mut h: Handle, id: ReqId, move req: Request) {
++    if h.diary.on { h.diary_line(id, "${req.method} for ${req.dest}: ${diary_text(req.url)}") }
+     if h.judge is .Some(out) && is_judged(req) {
+         let _ = out.send(question(id, req))
+         h.tap.held.push((id, move req))
+@@ -72,15 +73,55 @@ priv fn next_judged(mut h: Handle, timeout_ns: u64) -> Option<Event> {
+         let ev = match move h.rx.recv_timeout(left) { .Ok(ev) => move ev, .Err(_) => return .None }
+         match move ev {
+             .WsMessage { id, text, bytes } if id == JUDGED => {
+-                if judged(mut h, text, bytes) is .Some(end) { return .Some(end.clone()) }
++                if judged(mut h, text, bytes) is .Some(end) {
++                    if h.diary.on { h.diary_event(end) }
++                    return .Some(end.clone())
++                }
++            }
++            other => {
++                if h.diary.on { h.diary_event(other) }
++                return .Some(move other)
+             }
+-            other => return .Some(move other)
+         }
+         let now = std.perf.now_ns()
+         left = if now < until { until - now } else { 0 }
+     }
+ }
+ 
++/// What went over the network while a person records a page that doesn't work: addresses and how each request ended,
++/// never what was in it.
++pub struct Diary {
++    pub on: bool = false
++    pub lines: Vec<str> = []
++}
++
++/// Enough for a few minutes of a busy page. Then the older half goes.
++priv const DIARY_LINES: u64 = 3000
++
++priv fn diary_text(s: str) -> str { if s.len() <= 400 { s.clone() } else { "${s[0..s.floor_char_boundary(400)]}…" } }
++
++priv fn Handle.diary_line(mut h: Handle, id: ReqId, what: str) {
++    if h.diary.lines.len() >= DIARY_LINES {
++        let kept = h.diary.lines[DIARY_LINES / 2..h.diary.lines.len()].to_vec()
++        h.diary.lines = move kept
++    }
++    let ms = (std.perf.now_ns() - h.epoch_ns) / 1_000_000
++    h.diary.lines.push("$ms #${id.raw} $what")
++}
++
++priv fn Handle.diary_event(mut h: Handle, ev: Event) {
++    match ev {
++        .Head { id, head } => {
++            let kind = ""
++            for x in head.headers { if x.name == "content-type" { kind = x.value.clone() } }
++            h.diary_line(id, "${head.status} $kind ${if head.redirected { diary_text(head.url) } else { "" }}")
++        }
++        .Done { id, .. } if id.raw < LOCAL_ID => h.diary_line(id, "ended")
++        .Failed { id, message, .. } => h.diary_line(id, "FAILED: ${diary_text(message)}")
++        _ => {}
++    }
++}
++
+ test "a request waits for its answer" {
+     let tx = std.sync.Channel.new<Cmd>(8)
+     let asked = std.sync.Channel.new<Vec<u8>>(8)
+@@ -88,6 +129,7 @@ test "a request waits for its answer" {
+     let answers = rx.sink()
+     let h = Handle.make(tx.sink(), move rx, Boot.disabled(0.0, [0; 32]))
+     h.ask(asked.sink())
++    h.diary.on = true
+     let page = h.start(Request { url: "https://a.test/", dest: .Document })
+     let advert = h.start(Request { url: "https://ads.test/a.js", dest: .Script, referrer: "https://a.test/" })
+     let script = h.start(Request { url: "https://a.test/b.js", dest: .Script, referrer: "https://a.test/" })
+@@ -106,6 +148,8 @@ test "a request waits for its answer" {
+     assert h.next(0) is .Some(.Failed { id, kind: .Blocked, .. }) && id == advert
+     assert h.next(0) is .None
+     assert tx.len() == 2 && h.tap.held.is_empty()
++    assert h.diary.lines.len() == 6
++    assert h.diary.lines[1].contains("https://ads.test/a.js") && h.diary.lines[5].contains("FAILED")
+     answers.release()
+     h.close()
+     tx.release()
+--- a/pkg/net/protocol.blood
++++ b/pkg/net/protocol.blood
+@@ -391,6 +391,8 @@ pub linear struct Handle {
+     pub waker: Option<std.sys.Waker>
+     /// Whoever decides about requests gets a message for each. See `judge.blood`.
+     pub judge: Option<std.sync.Sink<Vec<u8>>> = .None
++    /// What a person records of a page that doesn't work. See `judge.blood`.
++    pub diary: Diary = Diary {}
+     pub next_id: u64
+     /// Unix milliseconds when `std.perf.now_ns()` read `epoch_ns`, so a page can tell the date.
+     pub epoch_ms: f64
