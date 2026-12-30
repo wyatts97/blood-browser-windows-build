@@ -52,7 +52,7 @@ jobs:
             exit ${bad:-0}
           fi
           git add -A; git -c user.name=ci -c user.email=ci@localhost commit -qm before
-          python3 /tmp/upgrade.py . engine livepage app 2>&1 | tee all.txt
+          python3 /tmp/upgrade.py . livepage app appprobe canvasprobe jsbench jsdom jsnum jsprobe memprobe netprobe platformprobe reflowprobe rxcheck siteprobe stylespeed wasmprobe webprobe  2>&1 | tee all.txt
           git diff > changes.diff; wc -l changes.diff
           ! grep -q 'refused' all.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

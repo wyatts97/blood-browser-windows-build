@@ -334,6 +334,15 @@
          ("p:has(+ p .y)", "a"), ("p:has(+ p > .y)", "a"), ("p:has(~ p .y)", "a"), ("p:has(+ p + .c)", "a"), ("p:has(+ p ~ .c)", "a"), ("p:has(> i .y)", "a")
 --- a/pkg/dom/dom.blood
 +++ b/pkg/dom/dom.blood
+@@ -61,7 +61,7 @@ pub struct Node {
+     /// How many children it has, so that a list of them can be counted, or read from its end, for free.
+     pub kids: u32 = 0
+     /// Next element with the same `id` in the index behind `by_id`.
+-    priv id_next: base.NodeId = base.NO_NODE
++    pub id_next: base.NodeId = base.NO_NODE
+     /// `ownerDocument`: scripts can make more documents, which live in the same arena (docs.blood).
+     pub owner: base.NodeId = base.NodeId { ix: 0 }
+     pub flags: u32 = 0
 @@ -157,7 +157,7 @@ pub struct Document {
      pub watch_places: bool = false
      pub places: Vec<Place> = []
@@ -1353,6 +1362,17 @@
      d.url = "https://xn--mnchen-3ya.test:8443/"
      let got = links(d,.None,Options {})
      assert got.len() == 1
+--- a/pkg/fonts/db.blood
++++ b/pkg/fonts/db.blood
+@@ -43,7 +43,7 @@ priv struct Face {
+ }
+ 
+ pub struct FontDb {
+-    priv files: Vec<FontFile>
++    pub files: Vec<FontFile>
+     priv entries: Vec<Entry>
+     priv faces: Vec<Face>
+     /// Folded family name to entries.
 --- a/pkg/html/api.blood
 +++ b/pkg/html/api.blood
 @@ -1,5 +1,5 @@
@@ -2007,7 +2027,7 @@
      name: "jsprobe"
      entry: "jsprobe.main"
 -    caps: [.Fs, .Stdio, .Env]
-+    caps: [.Fs, .Stdio, .Env, .Process]
++    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
      deps: [Dep { name: "engine" }, Dep { name: "net" }]
  }
 --- a/workspace.blood

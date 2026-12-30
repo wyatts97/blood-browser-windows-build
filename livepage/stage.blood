@@ -317,6 +317,9 @@ fn Stage.renumber(mut s: Stage) {
     s.was = move was
 }
 
+/// Farther than any strip is from the window.
+const VAST: i32 = 1_000_000_000
+
 /// A part that the window doesn't have.
 const NOWHERE: u32 = 0xffff_ffff
 
@@ -330,7 +333,9 @@ fn Stage.few(s: Stage, all: Vec<Job>) -> Vec<Job> {
     let middle = s.top + s.h.to_i32() / 2
     list.sort_by_key { j => {
         let y = j.spot.row * web.STRIP + web.STRIP / 2 - middle
-        if y < 0 { 0 - y } else { y }
+        let far = if y < 0 { 0 - y } else { y }
+        // One that the window has nothing for comes before all that it has as they were.
+        if s.held.lookup(j.spot.key()).is_some() { far + VAST } else { far }
     } }
     list.truncate(n)
     list
