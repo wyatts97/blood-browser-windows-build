@@ -32,7 +32,7 @@ jobs:
         run: |
           cp -r own/livepage pkg/livepage
           for change in own/patches/*.patch; do patch -p1 --fuzz=0 < "$change"; done
-          rm -rf own
+          cp own/tools/upgrade.py /tmp/; rm -rf own
           ${{ matrix.edit }}
       - name: Install the compiler
         run: |
@@ -40,7 +40,7 @@ jobs:
           version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
           installer="$RUNNER_TEMP/blood-install.sh"
           curl -fsSL --retry 3 -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
-          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $installer" | sha256sum -c -
+          echo "29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251  $installer" | sha256sum -c -
           sh "$installer" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check
@@ -51,6 +51,10 @@ jobs:
             for t in ${{ matrix.tests }}; do blood test --timeout 300 $t 2>&1 | tail -40 | cut -c1-300 || bad=1; done
             exit ${bad:-0}
           fi
-          blood check livepage --all-errors 2>&1 | tee all.txt | head -150
-          cut -c1-60 all.txt | sort | uniq -c | sort -rn | head -20
-          grep -q '^ok: check' all.txt
+          git add -A; git -c user.name=ci -c user.email=ci@localhost commit -qm before
+          python3 /tmp/upgrade.py . engine livepage app 2>&1 | tee all.txt
+          git diff > changes.diff; wc -l changes.diff
+          ! grep -q 'refused' all.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() && !matrix.tests }}
+        with: { name: changes, path: changes.diff }

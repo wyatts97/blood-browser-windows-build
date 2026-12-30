@@ -1,0 +1,1549 @@
+--- a/bench/js/dom/main.blood
++++ b/bench/js/dom/main.blood
+@@ -5,7 +5,7 @@ namespace jsdom
+ priv fn sample(setup: str, src: str) -> str fails { std.sys.IoError } {
+     let rt = js.Runtime.new()?
+     defer rt.close()
+-    rt.host.doc = html.parse("<!doctype html><html><head></head><body><div id=root></div><table><tbody id=t></tbody></table></body></html>", html.Options {})
++    rt.host.doc = htmltext.parse("<!doctype html><html><head></head><body><div id=root></div><table><tbody id=t></tbody></table></body></html>", htmltext.Options {})
+     rt.host.doc.url = "https://example.test/"
+     web.install_bindings(mut rt, false)
+     rt.set_deadline(std.perf.now_ns() + 30000000000)
+--- a/bench/js/dom/package.blood
++++ b/bench/js/dom/package.blood
+@@ -2,5 +2,5 @@ Package {
+     name: "jsdom"
+     entry: "jsdom.main"
+     caps: [.Fs, .Stdio, .Env]
+-    deps: [Dep { name: "engine" }, Dep { name: "html" }]
++    deps: [Dep { name: "engine" }, Dep { name: "htmltext" }]
+ }
+--- a/bench/memory/package.blood
++++ b/bench/memory/package.blood
+@@ -3,7 +3,7 @@ Package {
+     entry: "memprobe.main"
+     caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler, .Stdio]
+     deps: [
+-        Dep { name: "engine" }, Dep { name: "html" }, Dep { name: "dom" }, Dep { name: "css" }
++        Dep { name: "engine" }, Dep { name: "htmltext" }, Dep { name: "dom" }, Dep { name: "css" }
+         Dep { name: "net" }
+         Dep { name: "base" }, Dep { name: "raster" }
+         Dep { name: "fonts" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "image", source: .Blood }
+--- a/package.lock
++++ b/package.lock
+@@ -4,8 +4,8 @@ Lock {
+       name: "ansi"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:ca8979b581d13d5e4d6900207460d408e7194457461a60f725422cf2900d4e9d"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:6288eb46ff4aa7d3f93197f80cbd12d68df81f75f21918159efac4388dd7db5c"
+       path: "pkg/ansi"
+       test_only: true
+     }
+@@ -13,66 +13,74 @@ Lock {
+       name: "brotli"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:34e30df77accd39de278609f30181eeae12ff323e1950d86f8089570b24ef1a6"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:c9bfaf604970bd77943cb8ca4060b33ce94ffdf8f4a462d05bc73d8329276c07"
+       path: "pkg/brotli"
+     }
+     LockedDep {
+       name: "color"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:9bdfa05218354a7678a0c1d179a5a21208ca0b5abbf75ca21366c11fa6c0e1cf"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:d1ed38cae69bceefd571c1647327a6146c5f1c13ccf3ae5ead16b9911e5b60ff"
+       path: "pkg/color"
+     }
++    LockedDep {
++      name: "html"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:7b44134901587554e30a2448af4589fe8e8bf7d1c7ee732c5e4f19dc48d4404c"
++      path: "pkg/html"
++    }
+     LockedDep {
+       name: "http"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:f0c0185d912aa89ce756b1ddfa571123caa7a580fc3e6158589b5ec8113559d2"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:f5ffc6d8b65db77945d09d02f06f6831aa0c194062d2b468979c3ae94b0bf827"
+       path: "pkg/http"
+-      deps: ["schedule", "tls", "tls.io"]
++      deps: ["html", "schedule", "tls", "tls.io"]
+       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+     }
+     LockedDep {
+       name: "image"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:6e666691341a1532843ef5886159b703fc119ce0335d5c1684ff2fca79112ba9"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:8aaa27cadfc5679d94e1f2318e46d7585da73fc8a3e0a0219c65487ca7d1b53b"
+       path: "pkg/image"
+     }
+     LockedDep {
+       name: "md"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:8000551fb7a145b8640c3f539965e361a46f0052671ce5c550277136af6657dd"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:3e25cd892424ada33613bd71cece5b4a466ecd4637c1735a46351991868e3e5e"
+       path: "pkg/md"
+-      deps: ["ansi"]
++      deps: ["ansi", "html"]
+       test_only: true
+     }
+     LockedDep {
+       name: "regex"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:1600775bc9c6924a394a8f544fa6cff30806f789688640cd02c9d9d86bae07dd"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:54204c1c41969a6255752a5650f2aa5bf2733712d3dc6b3936a5636b36481ef9"
+       path: "pkg/regex"
+     }
+     LockedDep {
+       name: "schedule"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:be58b0059f69df33adeb0fc3751e03c27b0e687d43dd29049095d7ae8fe3979d"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:f100f2c5ecd7f5d72a682e2fef1eb601c3da48ea545c9463973704b392633b54"
+       path: "pkg/schedule"
+       caps: [.Clock]
+     }
+@@ -80,9 +88,9 @@ Lock {
+       name: "tls"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:12c50ad9d1261ebc4885e29dbe527d06834a53ca903b84920c37878ddfd6dd18"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:6c315a5e53211887be3b0b0edb6c065fd3a0482acc2735fdf66d8bd797dd152b"
+       path: "pkg/tls"
+       caps: [.Fs]
+     }
+@@ -90,8 +98,8 @@ Lock {
+       name: "tls.io"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:52055fb572a5348c14c58b588541f6b779dd2324ebf123060bd4049b35784eb4"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:4e404bf6519c07ed4a0746f857b697c0511b27ac3f58b47780401f0741fff9e1"
+       path: "pkg/tls/io"
+       deps: ["tls"]
+       caps: [.Fs, .Net]
+@@ -100,9 +108,9 @@ Lock {
+       name: "xml"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.21"
+-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+-      hash: "blake3:ca2dd77929802bd272f4bb002db52121cb9a962fe95f6949831f1b8f889f070e"
++      ref: "refs/tags/v0.0.27"
++      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
++      hash: "blake3:3b506fbfcd628df1b25dc3dc103d4e9fce9713cfde75a7734928b69f1f9c1637"
+       path: "pkg/xml"
+     }
+   ]
+--- a/pkg/app/cdp_dom.blood
++++ b/pkg/app/cdp_dom.blood
+@@ -282,7 +282,7 @@ priv fn edit_attributes(mut c: Cdp, mut rt: js.Runtime, a: NodeAt, method: str,
+     if method == "DOM.setAttributesAsText" {
+         let text = j_at(v, "text").as_str() ?? fail cdp_params("Missing text")
+         // Parse just for the attributes; never insert this markup into the page.
+-        let scratch = html.parse("<div $text>", html.Options { charset: "utf-8" })
++        let scratch = htmltext.parse("<div $text>", htmltext.Options { charset: "utf-8" })
+         let div = scratch.find(scratch.root, base.atom.DIV)
+         if div.is_none() { fail cdp_fail("Could not parse attributes") }
+         remove = !name.is_empty()
+@@ -463,7 +463,7 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
+         "DOM.getOuterHTML" => {
+             let a = node_param(c, mut p, v)?
+             p.host.enter(a.doc)
+-            return .Some("{\"outerHTML\":${q(html.serialize(p.host.doc, a.node, true))}}")
++            return .Some("{\"outerHTML\":${q(htmltext.serialize(p.host.doc, a.node, true))}}")
+         }
+         "DOM.querySelector" | "DOM.querySelectorAll" => {
+             let a = node_param(c, mut p, v)?
+--- a/pkg/avif/container.blood
++++ b/pkg/avif/container.blood
+@@ -48,7 +48,7 @@ priv fn charge(mut f:File,n:u64) fails { Bad } {
+ }
+ priv fn item(mut f:File,id:u64) -> u64 fails { Bad } {
+     if id == 0 { fail .Invalid }
+-    if f.ids.get_view(id) is .Some(k) { return k.to_owned() }
++    if f.ids.get_view(id) is .Some(k) { return k }
+     let i = f.items.len()
+     if i >= 4096 { fail .Invalid }
+     f.items.push(Item {})
+--- a/pkg/base/atoms.blood
++++ b/pkg/base/atoms.blood
+@@ -29,7 +29,7 @@ pub fn Atoms.new() -> Atoms {
+ 
+ /// The atom for `name`, adding it if it's new. Case matters: lower-case HTML names first.
+ pub fn Atoms.intern(mut t: Atoms, name: str) -> Atom {
+-    if t.ids.get_view(name) is .Some(ix) { return Atom { ix: ix.to_owned() } }
++    if t.ids.get_view(name) is .Some(ix) { return Atom { ix: ix } }
+     let ix = t.names.len().to_u32()
+     t.names.push(own(name))
+     t.ids.insert(own(name), ix)
+@@ -39,7 +39,7 @@ pub fn Atoms.intern(mut t: Atoms, name: str) -> Atom {
+ /// The atom for `name` if some node or rule already uses it. A selector for a name no node has
+ /// can't match, so lookups never need to grow the table.
+ pub fn Atoms.find(t: Atoms, name: str) -> Option<Atom> {
+-    if t.ids.get_view(name) is .Some(ix) { .Some(Atom { ix: ix.to_owned() }) } else { .None }
++    if t.ids.get_view(name) is .Some(ix) { .Some(Atom { ix: ix }) } else { .None }
+ }
+ 
+ pub fn Atoms.text(t: Atoms, a: Atom) -> view str { t.names[a.ix] }
+--- a/pkg/css/effects_tests.blood
++++ b/pkg/css/effects_tests.blood
+@@ -89,7 +89,7 @@ test "background clipping lists and immediate slash grammar" {
+ }
+ 
+ test "none for a single transform property, written out or as the initial value, moves nothing" {
+-    let d = html.parse(std.bytes.of_str("<p id=a style='translate:none'><p id=b style='rotate:none;scale:none'><p id=c style='all:initial'><p id=d style='translate:0px'>"), html.Options {})
++    let d = htmltext.parse(std.bytes.of_str("<p id=a style='translate:none'><p id=b style='rotate:none;scale:none'><p id=c style='all:initial'><p id=d style='translate:0px'>"), htmltext.Options {})
+     let e = Engine.new(Media {})
+     let st = e.style_all(mut d)
+     let n: Vec<u64> = []
+--- a/pkg/css/engine.blood
++++ b/pkg/css/engine.blood
+@@ -8,7 +8,7 @@ pub struct Resolved {
+     pub author_frame: bool = false
+     /// The same inherited size with the other generic default (fixed or proportional).
+     priv alternate_size: f32 = 13.0
+-    priv parent: u32
++    pub parent: u32
+     priv no_box_tree: bool = false
+     /// It inherits something by name that isn't inherited by itself.
+     priv asks_parent: bool = false
+@@ -18,7 +18,7 @@ pub struct Resolved {
+     pub ua_margin_bottom: bool = false
+     priv cw: f32 = 0.0
+     priv ch: f32 = 0.0
+-    priv props: Fields
++    pub props: Fields
+     /// Index of the owner when no local custom property changed.
+     priv var_source: u32 = NO_STYLE
+     /// Only changes made here. A missing value masks an inherited name
+@@ -288,7 +288,7 @@ priv fn same_block(a:Block,b:Block) -> bool {
+ // Conditions repeated by @media or @supports blocks are identical for
+ // every rule in this reindex. Never retain answers across media changes.
+ priv fn query_active(mut answers:Map<str,bool>, media:Media, expr:str, feature:bool) -> bool {
+-    if answers.get_view(expr) is .Some(v) { return v.to_owned() }
++    if answers.get_view(expr) is .Some(v) { return v }
+     let yes = if feature { supports(expr) } else { media_matches(media,expr) }
+     if answers.len() < 128 && expr.len() <= 512 { answers.insert(base.own(expr),yes) }
+     yes
+@@ -390,7 +390,7 @@ priv fn reindex(mut e: Engine) {
+             let signature = block_fingerprint(rule.block)
+             let block_id = j.to_u32()
+             if blocks.get_view(signature) is .Some(i0) {
+-                if same_block(rule.block,held.rules[i0].block) { block_id = i0.to_owned() }
++                if same_block(rule.block,held.rules[i0].block) { block_id = i0 }
+             } else { blocks.insert(signature,block_id) }
+             // The root of a scope is an ancestor or the element itself, like any other prefix.
+             for scope in rule.scopes {
+--- a/pkg/css/package.blood
++++ b/pkg/css/package.blood
+@@ -1,2 +1,2 @@
+ /// CSS: tokenizer, parser, selectors, media queries, cascade and computed values.
+-Package { name: "css", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }] }
++Package { name: "css", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }], test_deps: [Dep { name: "htmltext" }] }
+--- a/pkg/css/registration.blood
++++ b/pkg/css/registration.blood
+@@ -166,12 +166,12 @@ priv fn finish_registration(mut cache: VarCache, mut st: Styles, id: u32, regs:
+         return
+     }
+     if cache.fixed.get_view(source) is .Some(owner) {
+-        st.resolved[id].var_source = owner.to_owned()
++        st.resolved[id].var_source = owner
+         return
+     }
+     let k = (source,std.f64.to_bits(u.em),std.f64.to_bits(u.rem),std.f64.to_bits(u.lh))
+     if cache.units.get_view(k) is .Some(owner) {
+-        st.resolved[id].var_source = owner.to_owned()
++        st.resolved[id].var_source = owner
+         return
+     }
+     if source != id {
+--- a/pkg/css/selector_tests.blood
++++ b/pkg/css/selector_tests.blood
+@@ -191,7 +191,7 @@ test "prefixed parts are valid and match nothing, so the rest of a list counts"
+ }
+ 
+ test ":has() finds children, siblings and deeper subjects where they can be, and only there" {
+-    let doc = html.parse(std.bytes.of_str("<main class=m><p class=a><i class=x><b class=y></b></i></p>text<p class=b><b class=y></b></p><p class=c></p></main>"), html.Options {})
++    let doc = htmltext.parse(std.bytes.of_str("<main class=m><p class=a><i class=x><b class=y></b></i></p>text<p class=b><b class=y></b></p><p class=c></p></main>"), htmltext.Options {})
+     for (list, want) in [
+         ("p:has(> .x)", "a"), ("p:has(.y)", "a b"), ("p:has(> .y)", "b"), ("p:has(+ .b)", "a"), ("p:has(+ .c)", "b"), ("p:has(~ .c)", "a b")
+         ("p:has(+ p .y)", "a"), ("p:has(+ p > .y)", "a"), ("p:has(~ p .y)", "a"), ("p:has(+ p + .c)", "a"), ("p:has(+ p ~ .c)", "a"), ("p:has(> i .y)", "a")
+--- a/pkg/engine/js/string_codecs.blood
++++ b/pkg/engine/js/string_codecs.blood
+@@ -50,7 +50,7 @@ priv fn codec_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
+         let proto = rt.proto_from_new_target(P_OBJECT)?
+         if id == 0 { return rt.new_state_object(proto, TEXT_ENCODER, []) }
+         let label = if arg.is_undefined() { "utf-8" } else { rt.to_text(arg)? }
+-        let .Some(canonical) = html.encoding_name(label) else { fail rt.range_error("Unknown encoding") }
++        let .Some(canonical) = htmltext.encoding_name(label) else { fail rt.range_error("Unknown encoding") }
+         if canonical == "replacement" { fail rt.range_error("Unknown encoding") }
+         let name = rt.str(std.text.ascii_lower_str(canonical))
+         let fatal = codec_option(mut rt, opts, "fatal")?
+@@ -130,7 +130,7 @@ priv fn decode_chunk(mut rt: Runtime, o: Value, input: Value, stream: bool) -> V
+         // overriding the explicitly selected legacy encoding.
+         let prefixed: Vec<u8> = [32]
+         prefixed.push_bytes(bytes)
+-        let text = html.decode(prefixed, label)
++        let text = htmltext.decode(prefixed, label)
+         if fatal && text.contains("�") { fail rt.type_error("Malformed input") }
+         return rt.str(text[1..])
+     }
+--- a/pkg/engine/package.blood
++++ b/pkg/engine/package.blood
+@@ -5,7 +5,7 @@ Package {
+     caps: []
+     test_caps: [.Fs]
+     deps: [
+-        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "html" }, Dep { name: "css" }, Dep { name: "fonts" }
++        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "htmltext" }, Dep { name: "css" }, Dep { name: "fonts" }
+         Dep { name: "raster" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "net" }
+         Dep { name: "unorm" }
+         Dep { name: "webcrypto" }
+--- a/pkg/engine/web/blob_reader.blood
++++ b/pkg/engine/web/blob_reader.blood
+@@ -23,9 +23,9 @@ pub fn FileReaderSync_read_as_binary_string(mut rt: js.Runtime, b: Handle) -> js
+     rt.str_latin1(v)
+ }
+ pub fn FileReaderSync_read_as_text(rt: js.Runtime, b: Handle, enc: Option<str>) -> str {
+-    let label = if enc is .Some(s) && html.encoding_name(s).is_some() { s.clone() }
++    let label = if enc is .Some(s) && htmltext.encoding_name(s).is_some() { s.clone() }
+         else { mime_param(Blob_type(rt,b),"charset") ?? "utf-8" }
+-    html.decode(rt.host.slots.blob.at[b.ix].data,label)
++    htmltext.decode(rt.host.slots.blob.at[b.ix].data,label)
+ }
+ pub fn FileReaderSync_read_as_data_url(rt: js.Runtime, b: Handle) -> str {
+     let mime = Blob_type(rt,b)
+--- a/pkg/engine/web/canvas_images.blood
++++ b/pkg/engine/web/canvas_images.blood
+@@ -68,7 +68,7 @@ priv fn cv_source(mut rt: js.Runtime, value: js.Value, extended: bool) -> ImageB
+         let bytes = rt.host.slots.blob.at[r.ix].data.clone()
+         let images = paint.Images.new()
+         if rt.host.slots.blob.at[r.ix].mime == "image/svg+xml" || sniff(bytes) == "image/svg+xml" {
+-            images.items.push(.Vector(html.parse(bytes,html.Options { charset:"utf-8" })))
++            images.items.push(.Vector(htmltext.parse(bytes,htmltext.Options { charset:"utf-8" })))
+         } else { images.items.push(paint.probe(move bytes)) }
+         out.bm = paint.picture_bitmap(mut rt.host.db,images,0) ?? raster.Bitmap.new(0,0)
+     } else if r.cls == CLS_HTML_IMAGE_ELEMENT || r.cls == CLS_SVG_IMAGE_ELEMENT || r.cls == CLS_HTML_VIDEO_ELEMENT {
+--- a/pkg/engine/web/doc_markup_stream.blood
++++ b/pkg/engine/web/doc_markup_stream.blood
+@@ -53,5 +53,5 @@ priv fn fill_document(mut rt: js.Runtime, doc: base.NodeId, text: str) {
+         let n = rt.host.doc.nodes[doc.ix].first
+         rt.host.doc.remove(n)
+     }
+-    if !text.is_empty() { parse_into(mut rt, doc, text, html.Options { shadow_roots: false }) }
++    if !text.is_empty() { parse_into(mut rt, doc, text, htmltext.Options { shadow_roots: false }) }
+ }
+--- a/pkg/engine/web/dom_markup.blood
++++ b/pkg/engine/web/dom_markup.blood
+@@ -9,7 +9,7 @@ priv fn markup_scripting(rt: js.Runtime) -> bool {
+ 
+ /// "Fragment serializing": HTML or XML as the node's document is.
+ priv fn markup_of(d: dom.Document, n: base.NodeId, outer: bool, scripts: bool) -> str {
+-    if d.is_html(doc_of(d, n)) { html.serialize_with_scripting(d, n, outer, scripts) } else { xml_markup(d, n, outer) }
++    if d.is_html(doc_of(d, n)) { htmltext.serialize_with_scripting(d, n, outer, scripts) } else { xml_markup(d, n, outer) }
+ }
+ 
+ pub fn Element_inner_html(rt: js.Runtime, this: base.NodeId) -> str { markup_of(rt.host.doc, this, false, markup_scripting(rt)) }
+@@ -51,7 +51,7 @@ pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows
+     let made = rt.host.doc.nodes.len()
+     markup_room(mut rt, text)?
+     if rt.host.doc.is_html(doc) {
+-        let f = html.parse_fragment_with(mut rt.host.doc, context, text, html.Options { scripting: markup_scripting(rt), shadow_roots: shadows })
++        let f = htmltext.parse_fragment_with(mut rt.host.doc, context, text, htmltext.Options { scripting: markup_scripting(rt), shadow_roots: shadows })
+         let registry = if rt.host.doc.is_element(context, base.atom.TEMPLATE) { NO_SLOT } else { registry_of(rt.host, context) }
+         if registry != 0 { scope_fragment(mut rt.host, f, registry) }
+         // Connected insertions enqueue upgrades after the outgoing children's
+@@ -96,7 +96,7 @@ priv fn parse_xml_fragment(mut rt: js.Runtime, context: base.NodeId, text: str)
+     source.push(">")
+     source.push(text)
+     source.push("</r>")
+-    let parsed = html.parse_xml_checked(source) catch { html.XmlError { .. } => { fail dom_error(mut rt, "SyntaxError", "The markup is not well-formed") } }
++    let parsed = htmltext.parse_xml_checked(source) catch { htmltext.XmlError { .. } => { fail dom_error(mut rt, "SyntaxError", "The markup is not well-formed") } }
+     let f = rt.host.doc.create_fragment()
+     let c = parsed.nodes[Document_document_element(parsed, parsed.root).ix].first
+     while c.is_some() {
+@@ -127,7 +127,7 @@ pub fn Element_set_html_unsafe(mut rt: js.Runtime, this: base.NodeId, v: str) fa
+ pub fn ShadowRoot_set_html_unsafe(mut rt: js.Runtime, this: base.NodeId, v: str) fails { js.Throw } { set_inner_html(mut rt, this, v, true)? }
+ 
+ priv fn get_html(rt: js.Runtime, n: base.NodeId, o: GetHTMLOptions) -> str {
+-    html.serialize_with(rt.host.doc, n, false, html.Serialization {
++    htmltext.serialize_with(rt.host.doc, n, false, htmltext.Serialization {
+         scripting: markup_scripting(rt), serializable_shadow_roots: o.serializable_shadow_roots, shadow_roots: o.shadow_roots.clone()
+     })
+ }
+@@ -172,14 +172,14 @@ pub fn DOMParser_new(mut rt: js.Runtime) -> Handle { add_dom_parser(mut rt, DOMP
+ 
+ /// Parse an HTML document beside the page's own. The parser builds under `Document.root`, so that
+ /// is lent to the new document for a while.
+-pub fn parse_html_document(mut rt: js.Runtime, text: str, options: html.Options) -> base.NodeId {
++pub fn parse_html_document(mut rt: js.Runtime, text: str, options: htmltext.Options) -> base.NodeId {
+     let doc = rt.host.doc.create_document(dom.DocInfo { url: rt.host.doc.url.clone() }, 0)
+     parse_into(mut rt, doc, text, options)
+     doc
+ }
+ 
+ /// Parse a whole text as the contents of `doc`, a document without a window.
+-pub fn parse_into(mut rt: js.Runtime, doc: base.NodeId, text: str, options: html.Options) {
++pub fn parse_into(mut rt: js.Runtime, doc: base.NodeId, text: str, options: htmltext.Options) {
+     let root = rt.host.doc.root
+     let quirks = rt.host.doc.quirks
+     let logging = rt.host.doc.log_mutations
+@@ -188,7 +188,7 @@ pub fn parse_into(mut rt: js.Runtime, doc: base.NodeId, text: str, options: html
+     rt.host.doc.quirks = .No
+     rt.host.doc.log_mutations = false
+     let made = rt.host.doc.nodes.len()
+-    let p = html.Parser.new(options)
++    let p = htmltext.Parser.new(options)
+     p.feed_text(mut rt.host.doc, text)
+     p.finish()
+     while !(p.run(mut rt.host.doc) is .Done) {}
+@@ -214,8 +214,8 @@ pub fn parse_into(mut rt: js.Runtime, doc: base.NodeId, text: str, options: html
+ 
+ pub fn DOMParser_parse_from_string(mut rt: js.Runtime, this: Handle, text: str, kind: DOMParserSupportedType) -> base.NodeId {
+     let content_type = base.own(kind.text())
+-    if content_type == "text/html" { return parse_html_document(mut rt, text, html.Options { shadow_roots: false }) }
+-    let parsed = html.parse_xml(text)
++    if content_type == "text/html" { return parse_html_document(mut rt, text, htmltext.Options { shadow_roots: false }) }
++    let parsed = htmltext.parse_xml(text)
+     let doc = rt.host.doc.create_document(dom.DocInfo { url: rt.host.doc.url.clone(), content_type: move content_type }, dom.F_XML | dom.F_XML_DOCUMENT)
+     let c = parsed.nodes[parsed.root.ix].first
+     while c.is_some() {
+@@ -227,7 +227,7 @@ pub fn DOMParser_parse_from_string(mut rt: js.Runtime, this: Handle, text: str,
+     doc
+ }
+ 
+-pub fn Document_parse_html_unsafe(mut rt: js.Runtime, text: str) -> base.NodeId { parse_html_document(mut rt, text, html.Options {}) }
++pub fn Document_parse_html_unsafe(mut rt: js.Runtime, text: str) -> base.NodeId { parse_html_document(mut rt, text, htmltext.Options {}) }
+ 
+ pub struct XMLSerializer {}
+ pub fn XMLSerializer_new(mut rt: js.Runtime) -> Handle { add_xml_serializer(mut rt, XMLSerializer {}) }
+--- a/pkg/engine/web/dom_sanitize.blood
++++ b/pkg/engine/web/dom_sanitize.blood
+@@ -187,7 +187,7 @@ pub fn Element_set_html(mut rt: js.Runtime, this: base.NodeId, text: str, option
+ pub fn ShadowRoot_set_html(mut rt: js.Runtime, this: base.NodeId, text: str, options: SetHTMLOptions) fails { js.Throw } { set_safe_html(mut rt, this, text, options)? }
+ pub fn Document_parse_html(mut rt: js.Runtime, text: str, options: SetHTMLOptions) -> base.NodeId fails { js.Throw } {
+     let s = chosen_sanitizer(mut rt, options.sanitizer)?
+-    let doc = parse_html_document(mut rt, text, html.Options {})
++    let doc = parse_html_document(mut rt, text, htmltext.Options {})
+     sanitize(mut rt, doc, s, 0)
+     doc
+ }
+--- a/pkg/engine/web/dom_tests.blood
++++ b/pkg/engine/web/dom_tests.blood
+@@ -8,7 +8,7 @@ priv const HELPERS: str = "function J(...a) { let s = ''; for (let i = 0; i < a.
+ priv fn in_page(markup: str, source: str) -> str fails { std.sys.IoError } {
+     let rt = js.Runtime.new()?
+     defer rt.close()
+-    rt.host.doc = html.parse_text("<!DOCTYPE html><html><head></head><body>$markup</body></html>", html.Options {})
++    rt.host.doc = htmltext.parse_text("<!DOCTYPE html><html><head></head><body>$markup</body></html>", htmltext.Options {})
+     rt.host.doc.url = "https://example.test/dir/page"
+     install_bindings(mut rt, false)
+     let doc = wrap_node(mut rt, dom.PAGE)
+--- a/pkg/engine/web/fetch_xhr.blood
++++ b/pkg/engine/web/fetch_xhr.blood
+@@ -138,7 +138,7 @@ priv fn xhr_xml_space(bytes: [u8], at: u64) -> u64 {
+ }
+ 
+ /// An encoding hint must be part of the opening XML declaration, not a
+-/// later processing instruction. Leave BOM handling to html.decode.
++/// later processing instruction. Leave BOM handling to htmltext.decode.
+ priv fn xhr_xml_encoding(bytes: [u8]) -> str {
+     if !std.bytes.starts_with(bytes,"<?xml") { return "utf-8" }
+     let i: u64 = 5
+@@ -182,12 +182,12 @@ priv fn xhr_text(x: XMLHttpRequest) -> str {
+     // response encoding. An explicit unknown label blocks that fallback.
+     let response = fetch_mime(x.fields) ?? "text/xml"
+     let label = mime_param(x.mime,"charset") ?? mime_param(response,"charset") ?? ""
+-    if html.encoding_name(label) is .Some(name) { return html.decode(x.data,name) }
++    if htmltext.encoding_name(label) is .Some(name) { return htmltext.decode(x.data,name) }
+     let mime = if x.mime.is_empty() { response.clone() } else { x.mime.clone() }
+     if x.kind is .Empty | .Document && is_xml_type(mime_essence(mime)) {
+-        return html.decode(x.data,xhr_xml_encoding(x.data))
++        return htmltext.decode(x.data,xhr_xml_encoding(x.data))
+     }
+-    html.decode(x.data,"utf-8")
++    htmltext.decode(x.data,"utf-8")
+ }
+ pub fn XMLHttpRequest_response_text(mut rt: js.Runtime, this: Handle) -> str fails { js.Throw } {
+     if !(XMLHttpRequest_response_type(rt,this) is .Empty | .Text) { let why = "The value is only accessible if the object's 'responseType' is '' or 'text' (was '${XMLHttpRequest_response_type(rt,this).text()}')."; fail dom_error(mut rt, "InvalidStateError", why) }
+@@ -203,7 +203,7 @@ pub fn XMLHttpRequest_response_xml(mut rt: js.Runtime, this: Handle) -> js.Value
+     let s = xhr_text(rt.host.slots.xml_http_request.at[this.ix])
+     let result = js.NULL
+     // XML that is not well-formed gives no document, unlike with DOMParser.
+-    if mime == "text/html" || (try html.parse_xml_checked(s)).is_ok() {
++    if mime == "text/html" || (try htmltext.parse_xml_checked(s)).is_ok() {
+         let kind = DOMParserSupportedType.parse(mime) ?? .ApplicationXml
+         let doc = DOMParser_parse_from_string(mut rt,NO_HANDLE,s,kind)
+         // Its links are relative to where it came from.
+@@ -384,7 +384,7 @@ pub fn XMLHttpRequest_send(mut rt: js.Runtime, this: Handle, data: js.Value) fai
+             utf8 = true
+             let node = doc.as_node()
+             if rt.host.doc.is_html(node) {
+-                (std.bytes.of_str(html.serialize(rt.host.doc,node,false)),"text/html;charset=UTF-8")
++                (std.bytes.of_str(htmltext.serialize(rt.host.doc,node,false)),"text/html;charset=UTF-8")
+             } else {
+                 (std.bytes.of_str(xml_markup(rt.host.doc,node,false)),"application/xml;charset=UTF-8")
+             }
+--- a/pkg/engine/web/host.blood
++++ b/pkg/engine/web/host.blood
+@@ -256,7 +256,7 @@ pub struct View {
+     pub secure_context: bool = false
+ 
+     /// One while the document is being parsed, else none.
+-    pub parser: Vec<html.Parser> = []
++    pub parser: Vec<htmltext.Parser> = []
+     /// Nodes below this index have been looked at for things to load.
+     pub seen: u32 = 0
+     /// Bytes of a document that isn't parsed as it comes: images, text, JSON.
+--- a/pkg/engine/web/html_select.blood
++++ b/pkg/engine/web/html_select.blood
+@@ -310,7 +310,7 @@ priv fn sync_choice(mut d: dom.Document, select: base.NodeId, structural: bool)
+     }
+     if targets.is_empty() { return }
+     let choices = if multiple { select_items(d, select) } else { selected_items(d, select) }
+-    for target in targets { html.refresh_content(mut d, target, choices, multiple) }
++    for target in targets { htmltext.refresh_content(mut d, target, choices, multiple) }
+ }
+ 
+ priv fn select_tree_changed(mut d: dom.Document, n: base.NodeId) {
+--- a/pkg/engine/web/html_tests.blood
++++ b/pkg/engine/web/html_tests.blood
+@@ -2,7 +2,7 @@ namespace web
+ 
+ priv fn html_fixture(mut rt: js.Runtime, markup: str) {
+     install_bindings(mut rt, false)
+-    let d = html.parse(markup, html.Options { charset: "utf-8" })
++    let d = htmltext.parse(markup, htmltext.Options { charset: "utf-8" })
+     d.url = "https://example.test/dir/page"
+     rt.host.doc = move d
+     for i in 0..rt.host.doc.nodes.len() {
+--- a/pkg/engine/web/images_decide_tests.blood
++++ b/pkg/engine/web/images_decide_tests.blood
+@@ -149,7 +149,7 @@ test "asking for the same picture again loads it again, but not for ever" {
+ }
+ 
+ test "referrerpolicy counts when it is set after src" {
+-    let d = html.parse("<img referrerpolicy='No-Referrer'><img referrerpolicy=nonsense><img>", html.Options {})
++    let d = htmltext.parse("<img referrerpolicy='No-Referrer'><img referrerpolicy=nonsense><img>", htmltext.Options {})
+     let list: Vec<str> = []
+     let at = d.root
+     while at.is_some() {
+--- a/pkg/engine/web/loader.blood
++++ b/pkg/engine/web/loader.blood
+@@ -238,7 +238,7 @@ pub fn Host.set_content(mut h: Host, text: str, url: str) {
+     end_input(mut h)
+ }
+ 
+-priv fn guess_for(url: str) -> html.Guess { if url.starts_with("file:") { .File } else { .Web } }
++priv fn guess_for(url: str) -> htmltext.Guess { if url.starts_with("file:") { .File } else { .Web } }
+ 
+ /// The encoding that the page around a frame names, when both are of one origin.
+ priv fn encoding_around(h: Host) -> str {
+@@ -249,7 +249,7 @@ priv fn encoding_around(h: Host) -> str {
+ 
+ priv fn begin_parse(mut h: Host, charset: str) {
+     h.view.phase = .Loading
+-    h.view.parser = [html.Parser.new(html.Options { scripting: h.o.scripts && !h.tools.scripts_off && !h.view.sandbox_scripts, charset: base.own(charset)
++    h.view.parser = [htmltext.Parser.new(htmltext.Options { scripting: h.o.scripts && !h.tools.scripts_off && !h.view.sandbox_scripts, charset: base.own(charset)
+         guess: guess_for(h.doc.url), around: encoding_around(h), srcdoc: h.doc.url == "about:srcdoc" })]
+ }
+ 
+--- a/pkg/engine/web/loader_events.blood
++++ b/pkg/engine/web/loader_events.blood
+@@ -281,7 +281,7 @@ priv fn sheet_came(mut h: Host, ix: u32, head: Option<net.Head>, kind: str, stat
+         let label = charset_of(kind)
+         if label.is_empty() { label = css_charset(bytes) }
+         if label.is_empty() { label = h.doc.encoding.clone() }
+-        let text = html.decode(bytes, label)
++        let text = htmltext.decode(bytes, label)
+         let from: str = if head is .Some(hd) { hd.url.clone() } else { h.view.sheets[ix].url.clone() }
+         sheet_text(mut h, ix, text, from)
+     } else {
+@@ -536,12 +536,12 @@ priv fn build_document(mut h: Host) {
+                 h.doc.encoding_named = true
+                 text_document(mut h, fetch_utf8(body))
+             } else if label.is_empty() {
+-                let made = html.decode_guessed(body, guess_for(h.doc.url))
++                let made = htmltext.decode_guessed(body, guess_for(h.doc.url))
+                 h.doc.encoding = made.1.clone()
+                 text_document(mut h, made.0)
+             } else {
+-                let text = html.decode(body, label)
+-                h.doc.encoding = html.encoding_name(label) ?? "UTF-8"
++                let text = htmltext.decode(body, label)
++                h.doc.encoding = htmltext.encoding_name(label) ?? "UTF-8"
+                 h.doc.encoding_named = !h.view.charset.is_empty()
+                 text_document(mut h, text)
+             }
+@@ -577,8 +577,8 @@ priv fn xml_document(mut h: Host, bytes: [u8]) -> bool {
+         else if starts(bytes,b"\xEF\xBB\xBF") { "utf-8" }
+         else if h.view.charset.is_empty() { xml_encoding(bytes) }
+         else { h.view.charset.clone() }
+-    h.doc.encoding = html.encoding_name(label) ?? "UTF-8"
+-    let parsed = html.parse_xml_checked(html.decode(bytes, h.doc.encoding)) catch { html.XmlError { .. } => return false }
++    h.doc.encoding = htmltext.encoding_name(label) ?? "UTF-8"
++    let parsed = htmltext.parse_xml_checked(htmltext.decode(bytes, h.doc.encoding)) catch { htmltext.XmlError { .. } => return false }
+     h.doc.quirks = .No
+     if h.view.parent == NO_SLOT && unstyled_xml(parsed) { xml_source(mut h, parsed); return true }
+     let root = h.doc.root
+--- a/pkg/engine/web/loader_images.blood
++++ b/pkg/engine/web/loader_images.blood
+@@ -310,7 +310,7 @@ priv fn image_arrived(mut h: Host, ix: u32, move bytes: Option<Vec<u8>>, content
+     if move bytes is .Some(b) {
+         let type_hint = sniff(b)
+         if essence(content_type) == "image/svg+xml" || type_hint == "image/svg+xml" || type_hint == "text/xml" {
+-            let d = html.parse(b, html.Options { charset: "utf-8" })
++            let d = htmltext.parse(b, htmltext.Options { charset: "utf-8" })
+             if svg_document_root(d).is_some() {
+                 h.images[ix].svg = true
+                 embedded_pictures(mut h, d)
+--- a/pkg/engine/web/loader_preload.blood
++++ b/pkg/engine/web/loader_preload.blood
+@@ -16,7 +16,7 @@ pub struct Speculation {
+     pub hinted: Map<u32, str> = Map.new()
+ }
+ 
+-pub struct Ahead { pub parser: html.Parser, pub doc: dom.Document, pub seen: u64, pub bytes: u64 = 0 }
++pub struct Ahead { pub parser: htmltext.Parser, pub doc: dom.Document, pub seen: u64, pub bytes: u64 = 0 }
+ 
+ pub struct Preload {
+     pub url: str
+--- a/pkg/engine/web/loader_scan.blood
++++ b/pkg/engine/web/loader_scan.blood
+@@ -338,7 +338,7 @@ priv fn new_slot(owner: base.NodeId, url: str, media: str, depth: u32) -> SheetS
+ /// apply this to external sheets, HTML or script-created text nodes.
+ priv fn style_chars(raw: str) -> str {
+     if !raw.contains("<") && !raw.contains("&") { return base.own(raw) }
+-    let .Some(xml) = (try html.parse_xml_checked("<style>$raw</style>")).ok() else { return base.own(raw) }
++    let .Some(xml) = (try htmltext.parse_xml_checked("<style>$raw</style>")).ok() else { return base.own(raw) }
+     xml.text_content(xml.root)
+ }
+ 
+--- a/pkg/engine/web/loader_scripts.blood
++++ b/pkg/engine/web/loader_scripts.blood
+@@ -179,10 +179,10 @@ priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, bytes: [u8
+     if charset.is_empty() {
+         // The server didn't say: the element may, for scripts in UTF-8 on a page that isn't.
+         let node = h.view.scripts.items[ix].node
+-        let said = if node.is_some() { html.encoding_name(attr_or_empty(h.doc, node, base.atom.CHARSET).trim()) ?? "" } else { "" }
++        let said = if node.is_some() { htmltext.encoding_name(attr_or_empty(h.doc, node, base.atom.CHARSET).trim()) ?? "" } else { "" }
+         charset = if said.is_empty() { h.doc.encoding.clone() } else { move said }
+     }
+-    h.view.scripts.items[ix].src = html.decode(bytes, charset)
++    h.view.scripts.items[ix].src = htmltext.decode(bytes, charset)
+     h.view.scripts.items[ix].state = .Done
+     if module && !json { module_imports(mut h, ix) }
+ }
+--- a/pkg/engine/web/loader_source_tests.blood
++++ b/pkg/engine/web/loader_source_tests.blood
+@@ -1,7 +1,7 @@
+ namespace web
+ 
+ test "XML that has no looks is shown as its source, a line for each element" {
+-    let x = html.parse_xml("<!-- c --><a x='1'><b>t</b><n:c xmlns:n='u'/><d><![CDATA[<p>]]></d></a>")
++    let x = htmltext.parse_xml("<!-- c --><a x='1'><b>t</b><n:c xmlns:n='u'/><d><![CDATA[<p>]]></d></a>")
+     assert unstyled_xml(x)
+     let p = Page.open(net.Handle.offline()?, PageOptions {})
+     defer p.close()
+@@ -12,6 +12,6 @@ test "XML that has no looks is shown as its source, a line for each element" {
+     let own = p.host.doc.nodes[p.host.doc.nodes[body.ix].parent.ix].first
+     assert (p.host.doc.attr(own, base.atom.ID) ?? "") == "webkit-xml-viewer-source-xml"
+     assert p.host.doc.text_content(own) == "t<p>"
+-    assert !unstyled_xml(html.parse_xml("<?xml-stylesheet href='a.css'?><a/>"))
+-    assert !unstyled_xml(html.parse_xml("<a><p xmlns='http://www.w3.org/1999/xhtml'/></a>"))
++    assert !unstyled_xml(htmltext.parse_xml("<?xml-stylesheet href='a.css'?><a/>"))
++    assert !unstyled_xml(htmltext.parse_xml("<a><p xmlns='http://www.w3.org/1999/xhtml'/></a>"))
+ }
+--- a/pkg/engine/web/page.blood
++++ b/pkg/engine/web/page.blood
+@@ -506,9 +506,9 @@ priv fn paintable(r: base.Rect, scale: f32) -> bool {
+ }
+ 
+ /// The document's markup as it is now.
+-pub fn Page.html(mut p: Page) -> str { html.serialize(p.host.doc, p.host.doc.root, false) }
++pub fn Page.html(mut p: Page) -> str { htmltext.serialize(p.host.doc, p.host.doc.root, false) }
+ 
+-pub fn Page.outer_html(p: Page, node: base.NodeId) -> str { html.serialize(p.host.doc, node, true) }
++pub fn Page.outer_html(p: Page, node: base.NodeId) -> str { htmltext.serialize(p.host.doc, node, true) }
+ 
+ pub fn Page.title(p: Page) -> str {
+     let t = p.host.doc.find(p.host.doc.root, base.atom.TITLE)
+--- a/pkg/engine/web/parser_events_tests.blood
++++ b/pkg/engine/web/parser_events_tests.blood
+@@ -88,7 +88,7 @@ test "markup: elements around a drawing that capture load hear it" {
+ 
+ test "markup: a drawing that hasn't ended yet hears nothing" {
+     let doc = dom.Document.new()
+-    let p = html.Parser.new(html.Options {})
++    let p = htmltext.Parser.new(htmltext.Options {})
+     p.feed_text(mut doc, "<svg><svg id=i><rect/>")
+     let _ = p.run(mut doc)
+     let svgs: Vec<base.NodeId> = []
+--- a/pkg/engine/web/responsive_tests.blood
++++ b/pkg/engine/web/responsive_tests.blood
+@@ -39,7 +39,7 @@ test "changing a picture source reselects its following image" {
+     let rt = js.Runtime.new()?
+     defer rt.close()
+     rt.host.o.visuals = true
+-    let d = html.parse("<picture><source srcset='next.png'><img src='plain.png'></picture>",html.Options {})
++    let d = htmltext.parse("<picture><source srcset='next.png'><img src='plain.png'></picture>",htmltext.Options {})
+     d.url = "https://example.test/"
+     rt.host.doc = move d
+     let s = rt.host.doc.find(rt.host.doc.root,base.atom.SOURCE)
+--- a/pkg/engine/web/sprite_tests.blood
++++ b/pkg/engine/web/sprite_tests.blood
+@@ -4,7 +4,7 @@ test "SVG use selects a document without its fragment and never reuses it across
+     let rt = js.Runtime.new()?
+     defer rt.close()
+     rt.host.o.visuals = true
+-    let d = html.parse("<svg><use href='icons.svg#one'/></svg>",html.Options {})
++    let d = htmltext.parse("<svg><use href='icons.svg#one'/></svg>",htmltext.Options {})
+     d.url = "https://example.test/"
+     rt.host.doc = move d
+     for url in ["https://example.test/icons.svg","https://other.test/icons.svg"] {
+--- a/pkg/engine/web/stream_encoding.blood
++++ b/pkg/engine/web/stream_encoding.blood
+@@ -6,7 +6,7 @@ pub struct TextDecoder {
+     pub fatal: bool = false
+     pub ignore_bom: bool = false
+     pub seen: bool = false
+-    pub decoder: Option<html.Decoder> = .None
++    pub decoder: Option<htmltext.Decoder> = .None
+ }
+ 
+ priv fn source_bytes(mut rt: js.Runtime, v: js.Value) -> Vec<u8> fails { js.Throw } {
+@@ -30,7 +30,7 @@ pub fn TextEncoder_encode_into(mut rt: js.Runtime, s: str, dest: js.Value) -> Te
+ }
+ 
+ priv fn decoder_init(mut rt: js.Runtime, label: str, options: TextDecoderOptions) -> TextDecoder fails { js.Throw } {
+-    let name = html.encoding_name(label) ?? "replacement"
++    let name = htmltext.encoding_name(label) ?? "replacement"
+     if name == "replacement" { fail rt.range_error("The encoding label provided ('$label') is invalid.") }
+     TextDecoder { label: std.text.ascii_lower_str(name), fatal: options.fatal, ignore_bom: options.ignore_bom }
+ }
+@@ -45,7 +45,7 @@ pub fn TextDecoder_ignore_bom(rt: js.Runtime, this: Handle) -> bool { rt.host.sl
+ priv fn decoder_chunk(mut state: TextDecoder, b: [u8], stream: bool) -> Option<str> {
+     let d = match move std.mem.replace(mut state.decoder, .None) {
+         .Some(x) => move x
+-        .None => html.Decoder.for_label(state.label)
++        .None => htmltext.Decoder.for_label(state.label)
+     }
+     let out: str = ""
+     d.push(b, !stream, mut out)
+--- a/pkg/engine/web/svg_extent_tests.blood
++++ b/pkg/engine/web/svg_extent_tests.blood
+@@ -15,7 +15,7 @@ test "viewBox only images have a concrete DOM size but retain a ratio for layout
+ 
+ test "standalone SVG missing dimensions use default axes except for explicit zero" {
+     for w in ["","width='100%'","width='0'"] {
+-        let d = html.parse("<svg ${w} height='26'></svg>",html.Options {})
++        let d = htmltext.parse("<svg ${w} height='26'></svg>",htmltext.Options {})
+         let s = svg_size(d)
+         complete_svg_size(d,mut s)
+         assert s.h == 26.0 && s.ratio == 0.0
+@@ -25,7 +25,7 @@ test "standalone SVG missing dimensions use default axes except for explicit zer
+ 
+ test "an SVG picture that may be stretched has a ratio only with both its sides" {
+     for c in [("",4.0f32),("preserveAspectRatio=none",0.0),("preserveAspectRatio=none width=40",0.0),("preserveAspectRatio=none width=40 height=20",2.0)] {
+-        let d = html.parse("<svg viewBox='0 0 200 50' ${c.0}></svg>",html.Options {})
++        let d = htmltext.parse("<svg viewBox='0 0 200 50' ${c.0}></svg>",htmltext.Options {})
+         let pic: paint.Picture = .Vector(d.clone())
+         let s = pic.natural()
+         complete_svg_size(d,mut s)
+--- a/pkg/engine/web/url_legacy.blood
++++ b/pkg/engine/web/url_legacy.blood
+@@ -21,12 +21,12 @@ priv const GB_COMPAT: [[u32; 2]; 18] = [
+ 
+ priv fn legacy_index(mut h: Host, label: str) -> u32 {
+     if label is "UTF-8" | "utf-8" | "" { return NO_SLOT }
+-    let name = html.encoding_name(label) ?? "UTF-8"
++    let name = htmltext.encoding_name(label) ?? "UTF-8"
+     if name is "UTF-8" | "UTF-16LE" | "UTF-16BE" | "replacement" { return NO_SLOT }
+     for i in 0..h.network.encodings.len() {
+         if h.network.encodings[i].name == name { return i.to_u32() }
+     }
+-    let (table,extra) = html.output_tables(name)
++    let (table,extra) = htmltext.output_tables(name)
+     let e = LegacyIndex { name:name.clone(), bmp:Vec.filled(65536,0), katakana:move extra }
+     for i in 0..table.len() {
+         let c = table[i]
+@@ -120,7 +120,7 @@ priv fn legacy_encode(e: LegacyIndex, text: str, form: bool) -> str {
+             else if e.bmp[c] != 0 { e.bmp[c].to_u32()-1 } else { NO_SLOT }
+         if p == NO_SLOT {
+             if e.name == "gb18030" && c != 0xe5e5 {
+-                let ptr = html.gb18030_pointer(c)
++                let ptr = htmltext.gb18030_pointer(c)
+                 legacy_byte(mut out,(ptr/12600+129).to_u8(),form)
+                 legacy_byte(mut out,(ptr/1260%10+48).to_u8(),form)
+                 legacy_byte(mut out,(ptr/10%126+129).to_u8(),form)
+@@ -172,7 +172,7 @@ priv fn legacy_href(mut rt: js.Runtime, node: base.NodeId) -> str {
+ priv fn form_encoding(mut h: Host, form: base.NodeId) -> u32 {
+     let labels = base.own(ha(h.doc,form,"accept-charset"))
+     for s in labels.split(" ") {
+-        if !s.is_empty() && html.encoding_name(s).is_some() { return legacy_index(mut h,s) }
++        if !s.is_empty() && htmltext.encoding_name(s).is_some() { return legacy_index(mut h,s) }
+     }
+     let label = Document_character_set(h.doc,doc_of(h.doc,form))
+     legacy_index(mut h,label)
+--- a/pkg/engine/web/url_legacy_tests.blood
++++ b/pkg/engine/web/url_legacy_tests.blood
+@@ -46,6 +46,6 @@ test "GBK and gb18030 keep legacy two-byte mappings on output only" {
+         let text = "\u{e78d}\u{fe10}\u{e843}\u{9fb9}\u{e864}"
+         assert legacy_encode(h.network.encodings[i],text,false) == "%A6%D9%A6%D9%FE~%FE~%FE%A0"
+         assert legacy_encode(h.network.encodings[i],text,true) == "%A6%D9%A6%D9%FE%7E%FE%7E%FE%A0"
+-        assert html.decode([0xa6,0xd9,0xfe,0x7e,0xfe,0xa0],name) == "\u{fe10}\u{9fb9}\u{9fbb}"
++        assert htmltext.decode([0xa6,0xd9,0xfe,0x7e,0xfe,0xa0],name) == "\u{fe10}\u{9fb9}\u{9fbb}"
+     }
+ }
+--- a/pkg/engine/web/win_manifest.blood
++++ b/pkg/engine/web/win_manifest.blood
+@@ -2,7 +2,7 @@
+ namespace web
+ 
+ pub fn manifest_link(text:str,url:str) -> Option<str> {
+-    let d = html.parse_text(text,html.Options {})
++    let d = htmltext.parse_text(text,htmltext.Options {})
+     let n = d.root
+     let base_url = base.own(url)
+     let link = ""
+--- a/pkg/extract/data_tests.blood
++++ b/pkg/extract/data_tests.blood
+@@ -1,7 +1,7 @@
+ namespace extract
+ 
+ priv fn page(s: str) -> dom.Document {
+-    let d = html.parse(s, html.Options { charset: "utf-8" })
++    let d = htmltext.parse(s, htmltext.Options { charset: "utf-8" })
+     d.url = "https://example.org/a/"
+     d
+ }
+--- a/pkg/extract/markdown.blood
++++ b/pkg/extract/markdown.blood
+@@ -550,7 +550,7 @@ priv fn enter_item(mut k: Walk, doc: dom.Document, mut f: Frame) {
+     if num < 0 { num = 0 }
+     if k.ix.defs.len() > 0 {
+         if k.ix.defs.get_view(n.ix) is .Some(d) {
+-            let i = d.to_owned()
++            let i = d
+             if enter_note(mut k, mut f, i) { return }
+         }
+     }
+--- a/pkg/extract/markdown_tests.blood
++++ b/pkg/extract/markdown_tests.blood
+@@ -34,7 +34,7 @@ test "blank and data image placeholders do not hide a lazy URL" {
+         (r#"<picture><source srcset="large.jpg 2x"><img alt=x src=" "></picture>"#, "large.jpg"),
+         (r#"<img alt=x src="data-photo.jpg" data-src="other.jpg">"#, "data-photo.jpg"),
+     ] {
+-        let d = html.parse(t.0, html.Options { charset: "utf-8" })
++        let d = htmltext.parse(t.0, htmltext.Options { charset: "utf-8" })
+         d.url = "https://example.org/fruit/"
+         assert markdown(d, .None, Options {}) == "![x](https://example.org/fruit/${t.1})\n"
+     }
+--- a/pkg/extract/notes.blood
++++ b/pkg/extract/notes.blood
+@@ -19,7 +19,7 @@ priv fn near_target(doc: dom.Document, n: base.NodeId, targets: Map<u32, u32>, h
+         if at.is_none() { break }
+         let id = doc.nodes[at.ix].id
+         if id != base.NO_ATOM {
+-            if targets.get_view(id.ix) is .Some(t) { if t.to_owned() == at.ix { return at } }
++            if targets.get_view(id.ix) is .Some(t) { if t == at.ix { return at } }
+         }
+         at = doc.nodes[at.ix].parent
+     }
+@@ -58,7 +58,7 @@ priv fn build_notes(mut ix: NoteIndex, mut notes: Vec<Note>, doc: dom.Document)
+     for i in 0..n {
+         let id = doc.nodes[i].id
+         if id == base.NO_ATOM { continue }
+-        if targets.get_view(id.ix) is .Some(t) { if t.to_owned() == std.u32.MAX { targets.insert(id.ix, i.to_u32()) } }
++        if targets.get_view(id.ix) is .Some(t) { if t == std.u32.MAX { targets.insert(id.ix, i.to_u32()) } }
+     }
+     // From the target around each link to the target it names.
+     let pairs: Set<(u32, u32)> = Set.new()
+@@ -66,8 +66,8 @@ priv fn build_notes(mut ix: NoteIndex, mut notes: Vec<Note>, doc: dom.Document)
+     for l in links {
+         let from = near_target(doc, base.NodeId { ix: l.0 }, targets, 8)
+         let to = targets.get_view(l.1) ?? std.u32.MAX
+-        ends.push((from.ix, to.to_owned()))
+-        if from.is_some() { let _ = pairs.insert((from.ix, to.to_owned())) }
++        ends.push((from.ix, to))
++        if from.is_some() { let _ = pairs.insert((from.ix, to)) }
+     }
+     let labels: Set<str> = Set.new()
+     for i in 0..links.len() {
+@@ -77,7 +77,7 @@ priv fn build_notes(mut ix: NoteIndex, mut notes: Vec<Note>, doc: dom.Document)
+         if !is_note_body(doc, e.1) || !is_ref_mark(doc, a) || e.1 < a.ix { continue }
+         let no = notes.len().to_u32()
+         if ix.defs.get_view(e.1) is .Some(d) {
+-            no = d.to_owned()
++            no = d
+         } else {
+             let label = note_label(doc, a, labels, notes.len() + 1)
+             let _ = labels.insert(label.clone())
+--- a/pkg/extract/package.blood
++++ b/pkg/extract/package.blood
+@@ -4,7 +4,7 @@ Package {
+     caps: []
+     deps: [
+         Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "css" }, Dep { name: "layout" }
+-        Dep { name: "html" }, Dep { name: "regex", source: .Blood }
++        Dep { name: "htmltext" }, Dep { name: "regex", source: .Blood }
+     ]
+     test_caps: [.Fs, .Stdio, .Clock, .Env]
+     test_deps: [Dep { name: "md", source: .Blood }]
+--- a/pkg/extract/select.blood
++++ b/pkg/extract/select.blood
+@@ -120,7 +120,7 @@ priv fn field_value(d: dom.Document, styles: Option<view css.Styles>, n: base.No
+             else { s = out.into_str_lossy() }
+         }
+     } else if kind == "html" || kind == "outer_html" {
+-        s = html.serialize(d, n, kind == "outer_html")
++        s = htmltext.serialize(d, n, kind == "outer_html")
+     } else if kind == "markdown" {
+         s = markdown_at(d, styles, Options {}, n)
+     } else if kind == "text" || kind == "number" || kind.is_empty() {
+--- a/pkg/extract/style_tests.blood
++++ b/pkg/extract/style_tests.blood
+@@ -30,7 +30,7 @@ test "selector text respects hidden ancestors and computed case" {
+ 
+ test "noscript is part of the page only without scripts" {
+     for scripts in [true, false] {
+-        let d = html.parse("<style>div > *{display:block !important}</style><div><noscript><b>fallback</b></noscript><p>text</p></div>", html.Options { scripting: scripts })
++        let d = htmltext.parse("<style>div > *{display:block !important}</style><div><noscript><b>fallback</b></noscript><p>text</p></div>", htmltext.Options { scripting: scripts })
+         let engine = css.Engine.new(css.Media { scripting: scripts })
+         engine.set_sheets([css.parse_sheet(d.text_content(d.find(d.root, base.atom.STYLE)), "")])
+         let s = engine.style_all(mut d)
+--- a/pkg/extract/url_tests.blood
++++ b/pkg/extract/url_tests.blood
+@@ -41,7 +41,7 @@ test "Unicode hosts use their ASCII URL spelling" {
+ }
+ 
+ test "links deduplicate Unicode and ACE host spellings" {
+-    let d = html.parse("<a href='//münchen.test:8443/tee'>First</a><a href='/tee'>Second</a>", html.Options { charset: "utf-8" })
++    let d = htmltext.parse("<a href='//münchen.test:8443/tee'>First</a><a href='/tee'>Second</a>", htmltext.Options { charset: "utf-8" })
+     d.url = "https://xn--mnchen-3ya.test:8443/"
+     let got = links(d,.None,Options {})
+     assert got.len() == 1
+--- a/pkg/html/api.blood
++++ b/pkg/html/api.blood
+@@ -1,5 +1,5 @@
+ /// Entry points of the HTML parser. The tokenizer and tree builder live beside this file.
+-namespace html
++namespace htmltext
+ 
+ /// Why the parser stopped.
+ @derive(Copy, Eq, Show)
+--- a/pkg/html/charref.blood
++++ b/pkg/html/charref.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ /// What a character reference stands for, and how much of its text it used.
+ @derive(Copy, Eq)
+--- a/pkg/html/decoder_tests.blood
++++ b/pkg/html/decoder_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ test "streaming errors are distinct from literal replacement characters" {
+     let d = Decoder.for_label("utf-8")
+--- a/pkg/html/detect.blood
++++ b/pkg/html/detect.blood
+@@ -1,7 +1,7 @@
+ /// Finding the encoding of a page that doesn't name one. Every encoding that pages were once written in is tried:
+ /// how probable is the text that these bytes would be, in the languages written in it? The most probable one wins,
+ /// and windows-1252 has a start. A language is known by which letters follow which in a few sentences of it.
+-namespace html
++namespace htmltext
+ 
+ /// Where bytes come from decides what a guess may be. Chrome never takes UTF-8 for a page from the web, so that
+ /// its author notices, but does for a file.
+--- a/pkg/html/detect_samples.blood
++++ b/pkg/html/detect_samples.blood
+@@ -1,6 +1,6 @@
+ /// A few sentences in each language, written for this browser. How often letters follow each other in them is all
+ /// that `detect.blood` knows about a language.
+-namespace html
++namespace htmltext
+ 
+ const SAMPLE_EN: str = "The old harbour town wakes slowly in winter. Fishermen carry their nets to the boats while the baker opens his shop and the first bus climbs the hill. “It’s cold,” says a woman who sells coffee near the station — and everybody agrees. In the afternoon children play between the houses, the café fills with people, and someone reads the newspaper aloud. Nobody knows when the snow will come, but it won’t be long. The museum costs £5, the ferry €12, and the naïve visitor pays both."
+ const SAMPLE_FR: str = "La vieille ville se réveille lentement en hiver. Les pêcheurs portent leurs filets jusqu’aux bateaux pendant que le boulanger ouvre sa boutique et que le premier autobus gravit la côte. « Il fait froid », dit une femme qui vend du café près de la gare, et tout le monde est d’accord. L’après-midi, les élèves jouent entre les maisons, où quelqu’un lit le journal à voix haute. Personne ne sait quand la neige arrivera, mais ça ne tardera guère. Nous avons déjà préparé les légumes, le gâteau et une très bonne crème brûlée pour la fête. Le contenu de cette page a été modifié récemment par différents auteurs. L’histoire de la capitale remonte à plusieurs siècles, et de nombreux bâtiments célèbres se trouvent à proximité. Les données générales, les systèmes utilisés et la sécurité du réseau sont décrits dans la deuxième partie. Voir aussi les références, les catégories et les propriétés déjà citées. Dernière mise à jour en février."
+--- a/pkg/html/detect_tests.blood
++++ b/pkg/html/detect_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ /// Text that isn't in the samples, as bytes, and what Chrome 151 takes it for over HTTP.
+ priv const UNDECLARED: [(str, str); 26] = [
+--- a/pkg/html/doctype.blood
++++ b/pkg/html/doctype.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ /// Public identifiers that start with one of these mean quirks mode. In lower case.
+ const QUIRKY_PREFIXES: [str; 55] = [
+--- a/pkg/html/encoding.blood
++++ b/pkg/html/encoding.blood
+@@ -1,5 +1,5 @@
+ /// Decoders of the Encoding Standard. All take chunks of any size.
+-namespace html
++namespace htmltext
+ 
+ @derive(Copy, Eq, Show)
+ priv enum Kind { Utf8, Single, Gb, Big5, EucJp, Iso2022Jp, ShiftJis, EucKr, Replacement, Utf16Be, Utf16Le, UserDefined }
+--- a/pkg/html/encoding_tables.blood
++++ b/pkg/html/encoding_tables.blood
+@@ -1,5 +1,5 @@
+ // Generated by tools/gen_encodings.py from the Encoding Standard. Do not edit.
+-namespace html
++namespace htmltext
+ 
+ /// The names of the encodings, as `document.characterSet` gives them.
+ const ENCODINGS: [str; 40] = [
+--- a/pkg/html/encoding_tests.blood
++++ b/pkg/html/encoding_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ test "labels, BOM precedence, single-byte and replacement decoders" {
+     assert decode(b"\x80\x91", " ASCII\t") == "€‘"
+--- a/pkg/html/end.blood
++++ b/pkg/html/end.blood
+@@ -1,5 +1,5 @@
+ /// Tree construction: end tags.
+-namespace html
++namespace htmltext
+ 
+ /// One mode's turn at an end tag. True when another mode has to look at it again.
+ priv fn end_step(mut p: Parser, mut doc: dom.Document, t: Tag) -> bool {
+--- a/pkg/html/entities_table.blood
++++ b/pkg/html/entities_table.blood
+@@ -1,5 +1,5 @@
+ // Generated by tools/gen_entities.py from the standard's entities.json. Do not edit.
+-namespace html
++namespace htmltext
+ 
+ /// Every name, one after the other.
+ priv const ENT_NAMES: [u8; 14004] = b"AEligAMPAacuteAbreveAcircAcyAfrAgraveAlphaAmacrAndAogonAopfApplyFunctionAringAscrAssignAtildeAumlBackslashBarvBarwedBcyBecauseBernoullisBetaBfrBopfBreveBscrBumpeqCHcyCOPYCacuteCapCapitalDifferentialDCayleysCcaronCcedilCcircCconintCdotCedillaCenterDotCfrChiCircleDotCircleMinusCirclePlusCircleTimesClockwiseContourIntegralCloseCurlyDoubleQuoteCloseCurlyQuoteColonColoneCongruentConintContourIntegralCopfCoproductCounterClockwiseContourIntegralCrossCscrCupCupCapDDDDotrahdDJcyDScyDZcyDaggerDarrDashvDcaronDcyDelDeltaDfrDiacriticalAcuteDiacriticalDotDiacriticalDoubleAcuteDiacriticalGraveDiacriticalTildeDiamondDifferentialDDopfDotDotDotDotEqualDoubleContourIntegralDoubleDotDoubleDownArrowDoubleLeftArrowDoubleLeftRightArrowDoubleLeftTeeDoubleLongLeftArrowDoubleLongLeftRightArrowDoubleLongRightArrowDoubleRightArrowDoubleRightTeeDoubleUpArrowDoubleUpDownArrowDoubleVerticalBarDownArrowDownArrowBarDownArrowUpArrowDownBreveDownLeftRightVectorDownLeftTeeVectorDownLeftVectorDownLeftVectorBarDownRightTeeVectorDownRightVectorDownRightVectorBarDownTeeDownTeeArrowDownarrowDscrDstrokENGETHEacuteEcaronEcircEcyEdotEfrEgraveElementEmacrEmptySmallSquareEmptyVerySmallSquareEogonEopfEpsilonEqualEqualTildeEquilibriumEscrEsimEtaEumlExistsExponentialEFcyFfrFilledSmallSquareFilledVerySmallSquareFopfForAllFouriertrfFscrGJcyGTGammaGammadGbreveGcedilGcircGcyGdotGfrGgGopfGreaterEqualGreaterEqualLessGreaterFullEqualGreaterGreaterGreaterLessGreaterSlantEqualGreaterTildeGscrGtHARDcyHacekHatHcircHfrHilbertSpaceHopfHorizontalLineHscrHstrokHumpDownHumpHumpEqualIEcyIJligIOcyIacuteIcircIcyIdotIfrIgraveImImacrImaginaryIImpliesIntIntegralIntersectionInvisibleCommaInvisibleTimesIogonIopfIotaIscrItildeIukcyIumlJcircJcyJfrJopfJscrJsercyJukcyKHcyKJcyKappaKcedilKcyKfrKopfKscrLJcyLTLacuteLambdaLangLaplacetrfLarrLcaronLcedilLcyLeftAngleBracketLeftArrowLeftArrowBarLeftArrowRightArrowLeftCeilingLeftDoubleBracketLeftDownTeeVectorLeftDownVectorLeftDownVectorBarLeftFloorLeftRightArrowLeftRightVectorLeftTeeLeftTeeArrowLeftTeeVectorLeftTriangleLeftTriangleBarLeftTriangleEqualLeftUpDownVectorLeftUpTeeVectorLeftUpVectorLeftUpVectorBarLeftVectorLeftVectorBarLeftarrowLeftrightarrowLessEqualGreaterLessFullEqualLessGreaterLessLessLessSlantEqualLessTildeLfrLlLleftarrowLmidotLongLeftArrowLongLeftRightArrowLongRightArrowLongleftarrowLongleftrightarrowLongrightarrowLopfLowerLeftArrowLowerRightArrowLscrLshLstrokLtMapMcyMediumSpaceMellintrfMfrMinusPlusMopfMscrMuNJcyNacuteNcaronNcedilNcyNegativeMediumSpaceNegativeThickSpaceNegativeThinSpaceNegativeVeryThinSpaceNestedGreaterGreaterNestedLessLessNewLineNfrNoBreakNonBreakingSpaceNopfNotNotCongruentNotCupCapNotDoubleVerticalBarNotElementNotEqualNotEqualTildeNotExistsNotGreaterNotGreaterEqualNotGreaterFullEqualNotGreaterGreaterNotGreaterLessNotGreaterSlantEqualNotGreaterTildeNotHumpDownHumpNotHumpEqualNotLeftTriangleNotLeftTriangleBarNotLeftTriangleEqualNotLessNotLessEqualNotLessGreaterNotLessLessNotLessSlantEqualNotLessTildeNotNestedGreaterGreaterNotNestedLessLessNotPrecedesNotPrecedesEqualNotPrecedesSlantEqualNotReverseElementNotRightTriangleNotRightTriangleBarNotRightTriangleEqualNotSquareSubsetNotSquareSubsetEqualNotSquareSupersetNotSquareSupersetEqualNotSubsetNotSubsetEqualNotSucceedsNotSucceedsEqualNotSucceedsSlantEqualNotSucceedsTildeNotSupersetNotSupersetEqualNotTildeNotTildeEqualNotTildeFullEqualNotTildeTildeNotVerticalBarNscrNtildeNuOEligOacuteOcircOcyOdblacOfrOgraveOmacrOmegaOmicronOopfOpenCurlyDoubleQuoteOpenCurlyQuoteOrOscrOslashOtildeOtimesOumlOverBarOverBraceOverBracketOverParenthesisPartialDPcyPfrPhiPiPlusMinusPoincareplanePopfPrPrecedesPrecedesEqualPrecedesSlantEqualPrecedesTildePrimeProductProportionProportionalPscrPsiQUOTQfrQopfQscrRBarrREGRacuteRangRarrRarrtlRcaronRcedilRcyReReverseElementReverseEquilibriumReverseUpEquilibriumRfrRhoRightAngleBracketRightArrowRightArrowBarRightArrowLeftArrowRightCeilingRightDoubleBracketRightDownTeeVectorRightDownVectorRightDownVectorBarRightFloorRightTeeRightTeeArrowRightTeeVectorRightTriangleRightTriangleBarRightTriangleEqualRightUpDownVectorRightUpTeeVectorRightUpVectorRightUpVectorBarRightVectorRightVectorBarRightarrowRopfRoundImpliesRrightarrowRscrRshRuleDelayedSHCHcySHcySOFTcySacuteScScaronScedilScircScySfrShortDownArrowShortLeftArrowShortRightArrowShortUpArrowSigmaSmallCircleSopfSqrtSquareSquareIntersectionSquareSubsetSquareSubsetEqualSquareSupersetSquareSupersetEqualSquareUnionSscrStarSubSubsetSubsetEqualSucceedsSucceedsEqualSucceedsSlantEqualSucceedsTildeSuchThatSumSupSupersetSupersetEqualSupsetTHORNTRADETSHcyTScyTabTauTcaronTcedilTcyTfrThereforeThetaThickSpaceThinSpaceTildeTildeEqualTildeFullEqualTildeTildeTopfTripleDotTscrTstrokUacuteUarrUarrocirUbrcyUbreveUcircUcyUdblacUfrUgraveUmacrUnderBarUnderBraceUnderBracketUnderParenthesisUnionUnionPlusUogonUopfUpArrowUpArrowBarUpArrowDownArrowUpDownArrowUpEquilibriumUpTeeUpTeeArrowUparrowUpdownarrowUpperLeftArrowUpperRightArrowUpsiUpsilonUringUscrUtildeUumlVDashVbarVcyVdashVdashlVeeVerbarVertVerticalBarVerticalLineVerticalSeparatorVerticalTildeVeryThinSpaceVfrVopfVscrVvdashWcircWedgeWfrWopfWscrXfrXiXopfXscrYAcyYIcyYUcyYacuteYcircYcyYfrYopfYscrYumlZHcyZacuteZcaronZcyZdotZeroWidthSpaceZetaZfrZopfZscraacuteabreveacacEacdacircacuteacyaeligafafragravealefsymalephalphaamacramalgampandandandanddandslopeandvangangeangleangmsdangmsdaaangmsdabangmsdacangmsdadangmsdaeangmsdafangmsdagangmsdahangrtangrtvbangrtvbdangsphangstangzarraogonaopfapapEapacirapeapidaposapproxapproxeqaringascrastasympasympeqatildeaumlawconintawintbNotbackcongbackepsilonbackprimebacksimbacksimeqbarveebarwedbarwedgebbrkbbrktbrkbcongbcybdquobecausbecausebemptyvbepsibernoubetabethbetweenbfrbigcapbigcircbigcupbigodotbigoplusbigotimesbigsqcupbigstarbigtriangledownbigtriangleupbiguplusbigveebigwedgebkarowblacklozengeblacksquareblacktriangleblacktriangledownblacktriangleleftblacktrianglerightblankblk12blk14blk34blockbnebnequivbnotbopfbotbottombowtieboxDLboxDRboxDlboxDrboxHboxHDboxHUboxHdboxHuboxULboxURboxUlboxUrboxVboxVHboxVLboxVRboxVhboxVlboxVrboxboxboxdLboxdRboxdlboxdrboxhboxhDboxhUboxhdboxhuboxminusboxplusboxtimesboxuLboxuRboxulboxurboxvboxvHboxvLboxvRboxvhboxvlboxvrbprimebrevebrvbarbscrbsemibsimbsimebsolbsolbbsolhsubbullbulletbumpbumpEbumpebumpeqcacutecapcapandcapbrcupcapcapcapcupcapdotcapscaretcaronccapsccaronccedilccircccupsccupssmcdotcedilcemptyvcentcenterdotcfrchcycheckcheckmarkchicircirEcirccirceqcirclearrowleftcirclearrowrightcircledRcircledScircledastcircledcirccircleddashcirecirfnintcirmidcirscirclubsclubsuitcoloncolonecoloneqcommacommatcompcompfncomplementcomplexescongcongdotconintcopfcoprodcopycopysrcrarrcrosscscrcsubcsubecsupcsupectdotcudarrlcudarrrcueprcuesccularrcularrpcupcupbrcapcupcapcupcupcupdotcuporcupscurarrcurarrmcurlyeqpreccurlyeqsucccurlyveecurlywedgecurrencurvearrowleftcurvearrowrightcuveecuwedcwconintcwintcylctydArrdHardaggerdalethdarrdashdashvdbkarowdblacdcarondcyddddaggerddarrddotseqdegdeltademptyvdfishtdfrdharldharrdiamdiamonddiamondsuitdiamsdiedigammadisindivdividedivideontimesdivonxdjcydlcorndlcropdollardopfdotdoteqdoteqdotdotminusdotplusdotsquaredoublebarwedgedownarrowdowndownarrowsdownharpoonleftdownharpoonrightdrbkarowdrcorndrcropdscrdscydsoldstrokdtdotdtridtrifduarrduhardwangledzcydzigrarreDDoteDoteacuteeasterecaronecirecircecolonecyedoteeefDotefregegraveegsegsdotelelintersellelselsdotemacremptyemptysetemptyvemspemsp13emsp14engenspeogoneopfepareparsleplusepsiepsilonepsiveqcirceqcoloneqsimeqslantgtreqslantlessequalsequestequivequivDDeqvparslerDoterarrescresdotesimetaetheumleuroexclexistexpectationexponentialefallingdotseqfcyfemaleffiligffligfflligffrfiligfjligflatflligfltnsfnoffopfforallforkforkvfpartintfrac12frac13frac14frac15frac16frac18frac23frac25frac34frac35frac38frac45frac56frac58frac78fraslfrownfscrgEgElgacutegammagammadgapgbrevegcircgcygdotgegelgeqgeqqgeqslantgesgesccgesdotgesdotogesdotolgeslgeslesgfrggggggimelgjcyglglEglagljgnEgnapgnapproxgnegneqgneqqgnsimgopfgravegscrgsimgsimegsimlgtgtccgtcirgtdotgtlPargtquestgtrapproxgtrarrgtrdotgtreqlessgtreqqlessgtrlessgtrsimgvertneqqgvnEhArrhairsphalfhamilthardcyharrharrcirharrwhbarhcircheartsheartsuithellipherconhfrhksearowhkswarowhoarrhomththookleftarrowhookrightarrowhopfhorbarhscrhslashhstrokhybullhypheniacuteicicircicyiecyiexcliffifrigraveiiiiiintiiintiinfiniiotaijligimacrimageimaglineimagpartimathimofimpedinincareinfininfintieinodotintintcalintegersintercalintlarhkintprodiocyiogoniopfiotaiprodiquestiscrisinisinEisindotisinsisinsvisinvititildeiukcyiumljcircjcyjfrjmathjopfjscrjsercyjukcykappakappavkcedilkcykfrkgreenkhcykjcykopfkscrlAarrlArrlAtaillBarrlElEglHarlacutelaemptyvlagranlambdalanglangdlanglelaplaquolarrlarrblarrbfslarrfslarrhklarrlplarrpllarrsimlarrtllatlataillatelateslbarrlbbrklbracelbracklbrkelbrksldlbrkslulcaronlcedillceillcublcyldcaldquoldquorldrdharldrusharldshleleftarrowleftarrowtailleftharpoondownleftharpoonupleftleftarrowsleftrightarrowleftrightarrowsleftrightharpoonsleftrightsquigarrowleftthreetimeslegleqleqqleqslantleslescclesdotlesdotolesdotorlesglesgeslessapproxlessdotlesseqgtrlesseqqgtrlessgtrlesssimlfishtlfloorlfrlglgElhardlharulharullhblkljcyllllarrllcornerllhardlltrilmidotlmoustlmoustachelnElnaplnapproxlnelneqlneqqlnsimloangloarrlobrklongleftarrowlongleftrightarrowlongmapstolongrightarrowlooparrowleftlooparrowrightloparlopflopluslotimeslowastlowbarlozlozengelozflparlparltlrarrlrcornerlrharlrhardlrmlrtrilsaquolscrlshlsimlsimelsimglsqblsquolsquorlstrokltltccltcirltdotlthreeltimesltlarrltquestltrParltriltrieltriflurdsharluruharlvertneqqlvnEmDDotmacrmalemaltmaltesemapmapstomapstodownmapstoleftmapstoupmarkermcommamcymdashmeasuredanglemfrmhomicromidmidastmidcirmiddotminusminusbminusdminusdumlcpmldrmnplusmodelsmopfmpmscrmstposmumultimapmumapnGgnGtnGtvnLeftarrownLeftrightarrownLlnLtnLtvnRightarrownVDashnVdashnablanacutenangnapnapEnapidnaposnapproxnaturnaturalnaturalsnbspnbumpnbumpencapncaronncedilncongncongdotncupncyndashneneArrnearhknearrnearrownedotnequivnesearnesimnexistnexistsnfrngEngengeqngeqqngeqslantngesngsimngtngtrnhArrnharrnhparninisnisdnivnjcynlArrnlEnlarrnldrnlenleftarrownleftrightarrownleqnleqqnleqslantnlesnlessnlsimnltnltrinltrienmidnopfnotnotinnotinEnotindotnotinvanotinvbnotinvcnotninotnivanotnivbnotnivcnparnparallelnparslnpartnpolintnprnprcuenprenprecnpreceqnrArrnrarrnrarrcnrarrwnrightarrownrtrinrtrienscnsccuenscenscrnshortmidnshortparallelnsimnsimensimeqnsmidnsparnsqsubensqsupensubnsubEnsubensubsetnsubseteqnsubseteqqnsuccnsucceqnsupnsupEnsupensupsetnsupseteqnsupseteqqntglntildentlgntriangleleftntrianglelefteqntrianglerightntrianglerighteqnunumnumeronumspnvDashnvHarrnvapnvdashnvgenvgtnvinfinnvlArrnvlenvltnvltrienvrArrnvrtrienvsimnwArrnwarhknwarrnwarrownwnearoSoacuteoastocirocircocyodashodblacodivodotodsoldoeligofcirofrogonograveogtohbarohmointolarrolcirolcrossolineoltomacromegaomicronomidominusoopfoparoperpoplusororarrordorderorderofordfordmorigoforororslopeorvoscroslashosolotildeotimesotimesasoumlovbarparparaparallelparsimparslpartpcypercntperiodpermilperppertenkpfrphiphivphmmatphonepipitchforkpivplanckplanckhplankvplusplusacirplusbpluscirplusdoplusdupluseplusmnplussimplustwopmpointintpopfpoundprprEprapprcuepreprecprecapproxpreccurlyeqpreceqprecnapproxprecneqqprecnsimprecsimprimeprimesprnEprnapprnsimprodprofalarproflineprofsurfpropproptoprsimprurelpscrpsipuncspqfrqintqopfqprimeqscrquaternionsquatintquestquesteqquotrAarrrArrrAtailrBarrrHarraceracuteradicraemptyvrangrangdrangerangleraquorarrrarraprarrbrarrbfsrarrcrarrfsrarrhkrarrlprarrplrarrsimrarrtlrarrwratailratiorationalsrbarrrbbrkrbracerbrackrbrkerbrksldrbrkslurcaronrcedilrceilrcubrcyrdcardldharrdquordquorrdshrealrealinerealpartrealsrectregrfishtrfloorrfrrhardrharurharulrhorhovrightarrowrightarrowtailrightharpoondownrightharpoonuprightleftarrowsrightleftharpoonsrightrightarrowsrightsquigarrowrightthreetimesringrisingdotseqrlarrrlharrlmrmoustrmoustachernmidroangroarrrobrkroparropfroplusrotimesrparrpargtrppolintrrarrrsaquorscrrshrsqbrsquorsquorrthreertimesrtrirtriertrifrtriltriruluharrxsacutesbquoscscEscapscaronsccuescescedilscircscnEscnapscnsimscpolintscsimscysdotsdotbsdoteseArrsearhksearrsearrowsectsemiseswarsetminussetmnsextsfrsfrownsharpshchcyshcyshortmidshortparallelshysigmasigmafsigmavsimsimdotsimesimeqsimgsimgEsimlsimlEsimnesimplussimrarrslarrsmallsetminussmashpsmeparslsmidsmilesmtsmtesmtessoftcysolsolbsolbarsopfspadesspadesuitsparsqcapsqcapssqcupsqcupssqsubsqsubesqsubsetsqsubseteqsqsupsqsupesqsupsetsqsupseteqsqusquaresquarfsqufsrarrsscrssetmnssmilesstarfstarstarfstraightepsilonstraightphistrnssubsubEsubdotsubesubedotsubmultsubnEsubnesubplussubrarrsubsetsubseteqsubseteqqsubsetneqsubsetneqqsubsimsubsubsubsupsuccsuccapproxsucccurlyeqsucceqsuccnapproxsuccneqqsuccnsimsuccsimsumsungsupsup1sup2sup3supEsupdotsupdsubsupesupedotsuphsolsuphsubsuplarrsupmultsupnEsupnesupplussupsetsupseteqsupseteqqsupsetneqsupsetneqqsupsimsupsubsupsupswArrswarhkswarrswarrowswnwarszligtargettautbrktcarontcediltcytdottelrectfrthere4thereforethetathetasymthetavthickapproxthicksimthinspthkapthksimthorntildetimestimesbtimesbartimesdtinttoeatoptopbottopcirtopftopforktosatprimetradetriangletriangledowntrianglelefttrianglelefteqtriangleqtrianglerighttrianglerighteqtridottrietriminustriplustrisbtritimetrpeziumtscrtscytshcytstroktwixttwoheadleftarrowtwoheadrightarrowuArruHaruacuteuarrubrcyubreveucircucyudarrudblacudharufishtufrugraveuharluharruhblkulcornulcornerulcropultriumacrumluogonuopfuparrowupdownarrowupharpoonleftupharpoonrightuplusupsiupsihupsilonupuparrowsurcornurcornerurcropuringurtriuscrutdotutildeutriutrifuuarruumluwanglevArrvBarvBarvvDashvangrtvarepsilonvarkappavarnothingvarphivarpivarproptovarrvarrhovarsigmavarsubsetneqvarsubsetneqqvarsupsetneqvarsupsetneqqvarthetavartriangleleftvartrianglerightvcyvdashveeveebarveeeqvellipverbarvertvfrvltrivnsubvnsupvopfvpropvrtrivscrvsubnEvsubnevsupnEvsupnevzigzagwcircwedbarwedgewedgeqweierpwfrwopfwpwrwreathwscrxcapxcircxcupxdtrixfrxhArrxharrxixlArrxlarrxmapxnisxodotxopfxoplusxotimexrArrxrarrxscrxsqcupxuplusxutrixveexwedgeyacuteyacyycircycyyenyfryicyyopfyscryucyyumlzacutezcaronzcyzdotzeetrfzetazfrzhcyzigrarrzopfzscrzwjzwnj"
+--- a/pkg/html/foreign.blood
++++ b/pkg/html/foreign.blood
+@@ -1,5 +1,5 @@
+ /// Names that the tokenizer has put in lower case and SVG and MathML spell otherwise.
+-namespace html
++namespace htmltext
+ 
+ const SVG_ATTRS: [str; 58] = [
+     "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits", "diffuseConstant",
+--- a/pkg/html/fuzz_tests.blood
++++ b/pkg/html/fuzz_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ priv fn assert_stream(b: [u8], width: u64, charset: str) {
+     let opts = Options { charset: base.own(charset), scripting: true }
+--- a/pkg/html/modes.blood
++++ b/pkg/html/modes.blood
+@@ -1,6 +1,6 @@
+ /// Tree construction: what each insertion mode does with text, comments and the end of the input.
+ /// Tags are in start.blood and end.blood.
+-namespace html
++namespace htmltext
+ 
+ @derive(Copy, Eq, Show)
+ priv enum Mode {
+--- a/pkg/html/name_cache_tests.blood
++++ b/pkg/html/name_cache_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ test "packed token names respect mixed case, overlap and short streaming tails" {
+     let d = dom.Document.new()
+--- a/pkg/html/package.blood
++++ b/pkg/html/package.blood
+@@ -1,2 +1,2 @@
+ /// HTML: byte-stream decoding, the tokenizer, tree construction and serialization.
+-Package { name: "html", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "xml", source: .Blood }] }
++Package { name: "htmltext", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "xml", source: .Blood }] }
+--- a/pkg/html/parser.blood
++++ b/pkg/html/parser.blood
+@@ -14,7 +14,7 @@
+ /// text and answers `NeedInput` when it's used up. A nested script that has to wait for its bytes
+ /// can't run yet: call `suspend_script` and return to the outer script. When its bytes are there and the
+ /// outer script is over, call `resume_script`, run it, and call `run`.
+-namespace html
++namespace htmltext
+ 
+ /// Text waiting to be tokenized. The network's is at the bottom; each nested `document.write` puts
+ /// its own on top.
+--- a/pkg/html/parser_tests.blood
++++ b/pkg/html/parser_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ test "HTML markup handles templates, void and raw elements, entities and foreign names" {
+     let doc = parse_text("<!doctype html><title>&amp;</title><p a='<>\"'>&nbsp;<br><template><script>a<b</script></template><svg viewbox='1'><use xlink:href='#x'/></svg>", Options {})
+--- a/pkg/html/scan.blood
++++ b/pkg/html/scan.blood
+@@ -1,5 +1,5 @@
+ /// Looking for the next interesting byte, 32 at a time.
+-namespace html
++namespace htmltext
+ 
+ @inline
+ priv fn scan1(b: [u8], from: u64, c1: u8) -> u64 {
+--- a/pkg/html/select.blood
++++ b/pkg/html/select.blood
+@@ -1,6 +1,6 @@
+ /// Initial option selection when the parser closes a select, before later DOM updates.
+ /// Do not let many selectedcontent targets amplify one large option without bound.
+-namespace html
++namespace htmltext
+ 
+ const CLONE_LIMIT: u64 = 16777216
+ 
+--- a/pkg/html/serialize.blood
++++ b/pkg/html/serialize.blood
+@@ -1,5 +1,5 @@
+ /// Iterative even for deep script-built trees.
+-namespace html
++namespace htmltext
+ 
+ pub fn serialize(doc: dom.Document, n: base.NodeId, outer: bool) -> str {
+     markup(doc, n, outer, Serialization {}, false)
+--- a/pkg/html/source.blood
++++ b/pkg/html/source.blood
+@@ -1,5 +1,5 @@
+ /// From a page's bytes to text: finding the encoding, and decoding while the parser goes on.
+-namespace html
++namespace htmltext
+ 
+ /// How many bytes to wait for before guessing without a `charset` in the header.
+ const SNIFF_BYTES: u64 = 1024
+--- a/pkg/html/start.blood
++++ b/pkg/html/start.blood
+@@ -1,5 +1,5 @@
+ /// Tree construction: tags. `p.tag_name`, `p.attrs`, `p.self_closing` and `p.is_end` are the token.
+-namespace html
++namespace htmltext
+ 
+ priv fn on_tag(mut p: Parser, mut doc: dom.Document) {
+     before_token(mut p, mut doc)
+--- a/pkg/html/tags.blood
++++ b/pkg/html/tags.blood
+@@ -1,5 +1,5 @@
+ /// The HTML elements the tree builder treats by name, and what it knows about each.
+-namespace html
++namespace htmltext
+ 
+ @derive(Copy, Eq, Show)
+ priv enum Tag {
+--- a/pkg/html/tokenizer.blood
++++ b/pkg/html/tokenizer.blood
+@@ -1,7 +1,7 @@
+ /// The tokenizer of the standard, as a machine that can stop after any byte: input arrives in
+ /// chunks and through `document.write`. States that pass over long runs take them whole, and a
+ /// tag that is all there takes `fast_tag` instead of the states.
+-namespace html
++namespace htmltext
+ 
+ @derive(Copy, Eq, Show)
+ priv enum State {
+--- a/pkg/html/tree.blood
++++ b/pkg/html/tree.blood
+@@ -1,6 +1,6 @@
+ /// What the tree builder's modes are made of: the stack of open elements, the list of active
+ /// formatting elements, and putting nodes into the document.
+-namespace html
++namespace htmltext
+ 
+ @derive(Copy)
+ priv struct Open {
+--- a/pkg/html/xml.blood
++++ b/pkg/html/xml.blood
+@@ -1,5 +1,5 @@
+ /// Non-validating XML for DOMParser and images. No external resources or DTD expansion.
+-namespace html
++namespace htmltext
+ 
+ @derive(Copy, Show)
+ pub struct XmlError { pub at: u64 }
+--- a/pkg/html/xml_tests.blood
++++ b/pkg/html/xml_tests.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ test "XML namespaces, qualified attributes, CDATA and PI" {
+     let source = "<?xml version='1.0'?><!DOCTYPE svg SYSTEM 'x'><?pi data?><svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'><use xlink:href='#x'/><![CDATA[<&]]><foreignObject><p xmlns='http://www.w3.org/1999/xhtml' a='&quot;&#9;'>A&amp;B</p></foreignObject></svg>"
+--- a/pkg/layout/build.blood
++++ b/pkg/layout/build.blood
+@@ -658,7 +658,7 @@ priv fn count(mut b: Builder, doc: dom.Document, s: css.Styles, pool: u32, n: ba
+ 
+ priv fn pseudo(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, parent: u32, n: base.NodeId, p: css.Pseudo, abs: u32, fix: u32) {
+     let pool: u32 = 0
+-    if s.pseudos.get_view((n.ix, p)) is .Some(i) { pool = i.to_owned() } else { return }
++    if s.pseudos.get_view((n.ix, p)) is .Some(i) { pool = i } else { return }
+     if s.pool[pool].display is .None { return }
+     let content: [css.Content] = s.pool[pool].content
+     if content.len() == 0 { return }
+@@ -842,7 +842,7 @@ pub fn push_counter(s: css.Styles, style: css.ListStyleType, v: i32, mut out: st
+ 
+ priv fn add_marker(mut c: Ctx, mut b: Builder, s: css.Styles, n: base.NodeId, pool: u32, li: u32) {
+     let st: u32 = pool
+-    if s.pseudos.get_view((n.ix, css.Pseudo.Marker)) is .Some(i) { st = i.to_owned() }
++    if s.pseudos.get_view((n.ix, css.Pseudo.Marker)) is .Some(i) { st = i }
+     let tx = s.pool[pool].text
+     let kind = s.texts[tx].list_type
+     let text: str = ""
+--- a/pkg/layout/prep.blood
++++ b/pkg/layout/prep.blood
+@@ -272,7 +272,7 @@ priv fn face_for(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, t
+         p.faces[tx][ch] = f
+         return f
+     }
+-    if p.rare.get_view((tx, ch)) is .Some(v) { return v.to_owned() }
++    if p.rare.get_view((tx, ch)) is .Some(v) { return v }
+     let f = pick_face(mut db, text_at(c,s,tx), ch).ix
+     p.rare.insert((tx, ch), f)
+     f
+--- a/pkg/layout/style.blood
++++ b/pkg/layout/style.blood
+@@ -482,7 +482,7 @@ pub fn Ctx.anon_style(mut c: Ctx, text: u32, style: u32, display: css.Display) -
+         .FlowRoot => 7
+         _ => 0
+     }
+-    if c.anon.get_view((text, tag)) is .Some(i) { return i.to_owned() }
++    if c.anon.get_view((text, tag)) is .Some(i) { return i }
+     let at = c.ls.len().to_u32()
+     c.ls.push(LStyle { style, text, display })
+     c.anon.insert((text, tag), at)
+--- a/pkg/layout/vertical.blood
++++ b/pkg/layout/vertical.blood
+@@ -98,7 +98,7 @@ pub fn Ctx.down(mut c:Ctx,x:u32) -> (f32,f32) {
+ /// How far the lines or blocks of `b` reach across the page when they are `h` long.
+ pub fn Ctx.reach(mut c:Ctx,b:u32,h:f32) -> f32 {
+     let key = (b,std.f32.to_bits(h))
+-    if c.reaches.get_view(key) is .Some(v) { return v.to_owned() }
++    if c.reaches.get_view(key) is .Some(v) { return v }
+     if c.resuming { c.unsure = true }
+     c.reaches.insert(key,0.0)
+     let out = if c.has(b,W_INLINE) { c.turned_lines(b,h) } else { c.turned_blocks(b,std.f32.NAN,h) }
+--- a/pkg/netio/h2.blood
++++ b/pkg/netio/h2.blood
+@@ -410,6 +410,7 @@ priv fn H2.head(mut h: H2, mut out: std.bytes.Bytes) -> Option<H2Event> fails {
+     let fields: Vec<http.H2Field> = match move read {
+         .Ok(f) => f
+         .Err(.Compression) => fail h.fault(H2_COMPRESSION, "a header block is malformed", mut out)
++        .Err(.WorkLimit) => fail h.fault(H2_CALM, "the header blocks take too much work to read", mut out)
+         .Err(.ListTooLarge) => return if h.find(id) is .None { .None } else { h.broken(id, H2_CANCEL, "the response headers are too large", mut out)? }
+     }
+     let .Some(i) = h.find(id) else { return .None }
+--- a/pkg/netio/io.blood
++++ b/pkg/netio/io.blood
+@@ -169,7 +169,7 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R
+ 
+ /// Run independent page setup on the main thread while the poller boots.
+ /// The job still receives only the ordinary linear handle, after boot.
+-pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
++pub fn with_io_prepared<T: std.Storable,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
+     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+     let settings = host_paths(config)
+     let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+--- a/pkg/paint/decode_jobs.blood
++++ b/pkg/paint/decode_jobs.blood
+@@ -61,9 +61,9 @@ priv fn plan_decodes(cache:Cache,v:View,page:base.Rect) -> Vec<DecodeJob> {
+         if box.kind is .Replaced && box.node.ix < v.doc.nodes.len() && v.doc.at(box.node).ns is .Html {
+             if v.images.by_node.get_view(box.node.ix) is .Some(i) && i < v.images.items.len() {
+                 let area = content_box(v,b)
+-                let dst = snap(fit_object(v.css,s,area,object_natural(v,b,i.to_owned(),s)),v.scale)
++                let dst = snap(fit_object(v.css,s,area,object_natural(v,b,i,s)),v.scale)
+                 if !dst.intersect(snap(area,v.scale)).intersect(clip).is_empty() {
+-                    request_decode(mut batch,cache,v,i.to_owned(),dst)
++                    request_decode(mut batch,cache,v,i,dst)
+                 }
+             }
+         }
+--- a/pkg/paint/images.blood
++++ b/pkg/paint/images.blood
+@@ -86,7 +86,7 @@ pub fn Images.add_node(mut im: Images, n: base.NodeId, move p: Picture) -> u32 {
+ }
+ 
+ pub fn Images.find(im: Images, url: str) -> Option<u32> {
+-    if im.by_url.get_view(url) is .Some(i) { .Some(i.to_owned()) } else { .None }
++    if im.by_url.get_view(url) is .Some(i) { .Some(i) } else { .None }
+ }
+ 
+ /// The natural size of a picture, for `layout.run`. A broken one has none.
+--- a/pkg/paint/picture.blood
++++ b/pkg/paint/picture.blood
+@@ -120,7 +120,7 @@ priv fn paint_replaced(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32) {
+         return
+     }
+     if v.images.by_node.get_view(n.ix) is .Some(i) {
+-        let ix = i.to_owned()
++        let ix = i
+         if ix < v.images.items.len() && !(v.images.items[ix] is .Broken) {
+             paint_object(mut p, mut db, v, b, area, ix)
+             // Data that breaks off after a good header leaves an empty box, without the icon.
+--- a/pkg/paint/svg_text_pattern_tests.blood
++++ b/pkg/paint/svg_text_pattern_tests.blood
+@@ -11,7 +11,7 @@ priv fn striped(name:str) -> (u32,u32) {
+     let _ = element(mut d,tile,"rect",[("x","10"),("width","10"),("height","20"),("fill","blue")])
+     let _ = element(mut d,tile,"path",[("id","line"),("d","M 0 26 L 60 26")])
+     let ink = "url(#tile)"
+-    let line = element(mut d,svg,"text",[("y",if name == "textPath" { "0" } else { "26" }),("font-size","30"),("fill",if name == "text" { ink } else { "none" })])
++    let line = element(mut d,svg,"text",[("y",if name == "textPath" { "0" } else { "26" }),("font-size","30"),("fill",if name == "text" { ink.clone() } else { "none" })])
+     if name != "text" { line = element(mut d,line,name,[("href","#line"),("fill",ink)]) }
+     let chars = d.create_text("MM")
+     d.append(line,chars)
+--- a/pkg/paint/text.blood
++++ b/pkg/paint/text.blood
+@@ -207,7 +207,7 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
+         let sub = ((ax - ix) * 4.0).to_u32() & 3
+         let key = GlyphKey { face: run.face.ix, glyph: g.id, size: std.f32.to_bits(size), how: sub | style }
+         let slot: u32 = NONE
+-        if p.cache.glyphs.index.get_view(key) is .Some(s) { slot = s.to_owned() }
++        if p.cache.glyphs.index.get_view(key) is .Some(s) { slot = s }
+         if slot == NONE && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color) { continue }
+         if slot == NONE { slot = add_glyph(mut p.cache.glyphs, mut db, key, run, size, sub, level) }
+         let iy = std.f32.floor(at.y + 0.5).to_i32()
+--- a/pkg/webgl/raster_tests.blood
++++ b/pkg/webgl/raster_tests.blood
+@@ -14,7 +14,7 @@ test "clip, interpolate, shade four at once, scissor, read back bottom up" {
+     let fs = "precision highp float;in vec2 uv;out vec4 c;void main(){c=vec4(uv,0.,1.);}"
+     let _ = call(mut g,"createProgram",[])
+     for i in 1u32..3 {
+-        let _ = execute(mut g,"shaderSource",Args { id:[i,0,0],text:if i == 1 { vs } else { fs } })
++        let _ = execute(mut g,"shaderSource",Args { id:[i,0,0],text:if i == 1 { vs.clone() } else { fs.clone() } })
+         let _ = execute(mut g,"compileShader",Args { id:[i,0,0] })
+         let _ = execute(mut g,"attachShader",Args { id:[1,i,0] })
+     }
+--- a/tests/apps/main.blood
++++ b/tests/apps/main.blood
+@@ -18,7 +18,7 @@ priv fn snapshot(h: web.Host, selector: str) -> ResultRow {
+ priv fn direct(markup: str, url: str, source: str, selector: str) -> ResultRow fails { std.sys.IoError } {
+     let rt = js.Runtime.new()?
+     defer rt.close()
+-    rt.host.doc = html.parse(markup, html.Options { scripting: true, charset: "utf-8" })
++    rt.host.doc = htmltext.parse(markup, htmltext.Options { scripting: true, charset: "utf-8" })
+     rt.host.doc.url = url.clone()
+     web.install_bindings(mut rt, false)
+     rt.set_deadline(web.deadline_in(4000))
+--- a/tests/apps/package.blood
++++ b/tests/apps/package.blood
+@@ -3,7 +3,7 @@ Package {
+     entry: "appprobe.main"
+     caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler, .Stdio]
+     deps: [
+-        Dep { name: "engine" }, Dep { name: "html" }, Dep { name: "dom" }, Dep { name: "css" }
++        Dep { name: "engine" }, Dep { name: "htmltext" }, Dep { name: "dom" }, Dep { name: "css" }
+         Dep { name: "net" }
+         Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+     ]
+--- a/tests/html5lib/bench.blood
++++ b/tests/html5lib/bench.blood
+@@ -1,4 +1,4 @@
+-namespace html
++namespace htmltext
+ 
+ /// Warm up once. Include sniffing, decoding, DOM allocation and teardown; exclude disk I/O.
+ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+--- a/tests/html5lib/mutate.blood
++++ b/tests/html5lib/mutate.blood
+@@ -1,5 +1,5 @@
+ /// Deterministically mutate random ranges of local HTML pages. Pass paths, never URLs.
+-namespace html
++namespace htmltext
+ 
+ priv fn exercise(b: [u8], mut rng: std.rand.Rng) -> bool {
+     let opts = Options { charset: "utf-8", scripting: true }
+--- a/tests/html5lib/runner.blood
++++ b/tests/html5lib/runner.blood
+@@ -1,5 +1,5 @@
+ /// Test-only sink compiled beside the tokenizer in a disposable copy of the package.
+-namespace html
++namespace htmltext
+ 
+ priv fn capture_tag(mut p: Parser, doc: dom.Document) {
+     let name = base.own(doc.atoms.text(p.tag_name))
+--- a/tests/layout/package.blood
++++ b/tests/layout/package.blood
+@@ -2,5 +2,5 @@
+ Package {
+     name: "layout.probe"
+     entry: "layout.probe.main"
+-    deps: [Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "html" }, Dep { name: "css" }, Dep { name: "fonts" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "raster" }]
++    deps: [Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "htmltext" }, Dep { name: "css" }, Dep { name: "fonts" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "raster" }]
+ }
+--- a/tests/layout/probe.blood
++++ b/tests/layout/probe.blood
+@@ -38,7 +38,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fa
+     let compare = std.sys.Env.var("LAYOUT_PAIRS").is_some()
+     let first:Vec<u8> = []
+     for path in std.os.args() {
+-        let doc = html.parse(std.sys.Fs.read(path)?,html.Options { charset:"utf-8" })
++        let doc = htmltext.parse(std.sys.Fs.read(path)?,htmltext.Options { charset:"utf-8" })
+         let engine = css.Engine.new(css.Media { width:opts.viewport.w,height:opts.viewport.h })
+         let sheets:Vec<css.Sheet> = []
+         let n = doc.next_in(doc.root,doc.root)
+--- a/tests/layout/sites/package.blood
++++ b/tests/layout/sites/package.blood
+@@ -3,7 +3,7 @@ Package {
+     entry: "layout.sites.main"
+     caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler, .Stdio]
+     deps: [
+-        Dep { name: "engine" }, Dep { name: "html" }, Dep { name: "dom" }, Dep { name: "css" }
++        Dep { name: "engine" }, Dep { name: "htmltext" }, Dep { name: "dom" }, Dep { name: "css" }
+         Dep { name: "net" }
+         Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+     ]
+--- a/tests/paint/main.blood
++++ b/tests/paint/main.blood
+@@ -5,7 +5,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
+     if args.len() > 0 && args[0] == "--decode" { return decode_probe() }
+     if args.len() < 3 { return 2 }
+     let bytes = std.sys.Fs.read(args[0]) ?? return 3
+-    let doc = html.parse(bytes,html.Options { charset: "utf-8" })
++    let doc = htmltext.parse(bytes,htmltext.Options { charset: "utf-8" })
+ 
+     let db = fonts.FontDb.new()
+     let file = std.sys.Fs.read(args[2]) ?? return 4
+--- a/tests/paint/package.blood
++++ b/tests/paint/package.blood
+@@ -4,7 +4,7 @@ Package {
+     entry: "paint.probe.main"
+     caps: [.Env,.Fs,.Stdio,.Clock]
+     deps: [
+-        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "html" }, Dep { name: "css" }
++        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "htmltext" }, Dep { name: "css" }
+         Dep { name: "layout" }, Dep { name: "fonts" }, Dep { name: "paint" }, Dep { name: "raster" }
+         Dep { name: "image", source: .Blood }
+     ]
+--- a/tests/relayout/package.blood
++++ b/tests/relayout/package.blood
+@@ -3,7 +3,7 @@ Package {
+     entry: "reflowprobe.main"
+     caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler, .Stdio]
+     deps: [
+-        Dep { name: "engine" }, Dep { name: "html" }, Dep { name: "dom" }, Dep { name: "css" }
++        Dep { name: "engine" }, Dep { name: "htmltext" }, Dep { name: "dom" }, Dep { name: "css" }
+         Dep { name: "net" }
+         Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+     ]
+--- a/tests/sites/main.blood
++++ b/tests/sites/main.blood
+@@ -207,7 +207,7 @@ pub fn main() -> u8 {
+ }
+ 
+ test "text compares content after loading, not code or templates" {
+-    let d = html.parse("<p>hi<b>there</b><script>1</script><noscript>hidden</noscript><template>never</template>", html.Options { scripting: true })
++    let d = htmltext.parse("<p>hi<b>there</b><script>1</script><noscript>hidden</noscript><template>never</template>", htmltext.Options { scripting: true })
+     assert body_text(d) == "hi there "
+ }
+ 
+--- a/tests/sites/package.blood
++++ b/tests/sites/package.blood
+@@ -3,7 +3,7 @@ Package {
+     entry: "siteprobe.main"
+     caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler, .Stdio]
+     deps: [
+-        Dep { name: "engine" }, Dep { name: "html" }, Dep { name: "dom" }
++        Dep { name: "engine" }, Dep { name: "htmltext" }, Dep { name: "dom" }
+         Dep { name: "base" }, Dep { name: "raster" }, Dep { name: "image", source: .Blood }
+         Dep { name: "paint" }
+         Dep { name: "net" }
+--- a/tests/stylespeed/main.blood
++++ b/tests/stylespeed/main.blood
+@@ -77,7 +77,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
+     if mode == "--parse" {
+         for i in 0..=count {
+             let at = std.sys.Clock.now()
+-            let doc = html.parse(bytes,html.Options { charset:"utf-8" })
++            let doc = htmltext.parse(bytes,htmltext.Options { charset:"utf-8" })
+             let elapsed = std.sys.Clock.now()-at
+             std.sys.Stdio.write_out("parse $elapsed ${doc.nodes.len()}\n") ?? return 6
+         }
+@@ -89,7 +89,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
+         db.add_file(args[i],move file)
+     }
+     let start = std.sys.Clock.now()
+-    let doc = html.parse(bytes,html.Options { charset:"utf-8" })
++    let doc = htmltext.parse(bytes,htmltext.Options { charset:"utf-8" })
+     let parsed = std.sys.Clock.now()
+     if mode == "--sheets" {
+         // Extract once. Do not charge destruction of the previous index
+--- a/tests/stylespeed/package.blood
++++ b/tests/stylespeed/package.blood
+@@ -3,7 +3,7 @@ Package {
+     entry: "stylespeed.main"
+     caps: [.Env,.Fs,.Stdio,.Clock]
+     deps: [
+-        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "html" }, Dep { name: "css" }
++        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "htmltext" }, Dep { name: "css" }
+         Dep { name: "paint" }, Dep { name:"raster" }, Dep { name:"image",source:.Blood }
+         Dep { name: "layout" }, Dep { name: "fonts" }
+     ]
+--- a/workspace.blood
++++ b/workspace.blood
+@@ -21,9 +21,9 @@ Workspace {
+         "tests/relayout"
+         "tests/sites"
+     ]
+-    toolchain: "0.0.21"
++    toolchain: "0.0.27"
+     grants: [
+-        Grant { via: ["http", "schedule"], caps: [.Clock] }
+-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
++        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
++        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+     ]
+ }
