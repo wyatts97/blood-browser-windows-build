@@ -75,7 +75,9 @@ jobs:
           # Each test of the whole app needs gigabytes to compile, so those go one by one.
           grep '^pkg/app/' files.txt > groups.txt || true
           grep '^pkg/engine/' files.txt | paste -sd' ' >> groups.txt || true
-          grep -vE '^pkg/(app|engine)/' files.txt | paste -sd' ' >> groups.txt || true
+          for name in $(grep -vE '^pkg/(app|engine)/' files.txt | cut -d/ -f2 | sort -u); do
+            grep "^pkg/$name/" files.txt | paste -sd' ' >> groups.txt
+          done
           : > tests.txt
           while read -r group; do
             [ -n "$group" ] || continue
@@ -84,6 +86,7 @@ jobs:
               --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 3000 blood test --timeout 300 --all-reaching $group > one.txt 2>&1 < /dev/null \
               || { bad=1; echo "NOT PASSED: ${group:0:90}"; }
             cat one.txt >> tests.txt
+            free -m | sed -n 2,3p
             grep -E '^(ok )?listed=' one.txt | tail -1 | tee -a "$GITHUB_STEP_SUMMARY" || true
           done < groups.txt
           grep -E '  fail|refused|imeout|timed out|panic|Killed|listed=' tests.txt | cut -c1-300 | tail -80 || true
