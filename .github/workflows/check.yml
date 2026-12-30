@@ -53,3 +53,4 @@ jobs:
           fi
           blood check livepage --all-errors 2>&1 | tee all.txt | head -150
           cut -c1-60 all.txt | sort | uniq -c | sort -rn | head -20
+          grep -q '^ok: check' all.txt

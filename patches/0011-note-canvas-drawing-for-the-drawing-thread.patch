@@ -183,7 +183,7 @@
              let layer = cv_layer(mut c.surface,c.state,i+1 < n)
 --- /dev/null
 +++ b/pkg/engine/web/canvas_notes.blood
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +/// Canvases whose drawing is only noted here. The thread that draws the page keeps their pixels, and gets with every
 +/// picture what was drawn since the last one. A script that wants pixels, or draws something that needs them, gets them:
 +/// all notes are played, and from then on such a canvas is drawn on at once.
@@ -224,7 +224,10 @@
 +}
 +
 +priv fn cv_pixels(c: Drawing) -> raster.Bitmap {
-+    if c.surface.is_noting() { return cv_played(c).backing().to_owned() }
++    if c.surface.is_noting() {
++        let out = cv_played(c)
++        return out.backing().to_owned()
++    }
 +    c.surface.backing().to_owned()
 +}
 +
