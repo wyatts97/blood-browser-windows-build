@@ -1813,6 +1813,17 @@
          paint_item(mut p, mut db, v, ix, base_box)
          return
      }
+--- a/pkg/paint/render.blood
++++ b/pkg/paint/render.blood
+@@ -14,7 +14,7 @@ pub struct Cache {
+     priv strikes: Map<GlyphKey,Strike> = Map.new()
+     priv strike_bytes: u64 = 0
+     /// Decoded pixels by index in `Images.items`.
+-    priv decoded: Map<u32, raster.Bitmap>
++    pub decoded: Map<u32, raster.Bitmap>
+     priv pending: Map<u32,Decoded> = Map.new()
+     priv vectors: Map<u32, StyledVector> = Map.new()
+     priv cached_scene: Option<Scene> = .None
 --- a/pkg/paint/svg_text_pattern_tests.blood
 +++ b/pkg/paint/svg_text_pattern_tests.blood
 @@ -11,7 +11,7 @@ priv fn striped(name:str) -> (u32,u32) {
@@ -2027,7 +2038,7 @@
      name: "jsprobe"
      entry: "jsprobe.main"
 -    caps: [.Fs, .Stdio, .Env]
-+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
++    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
      deps: [Dep { name: "engine" }, Dep { name: "net" }]
  }
 --- a/workspace.blood
