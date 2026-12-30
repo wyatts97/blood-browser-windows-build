@@ -7,6 +7,12 @@ on:
       engines:
         description: 'Which engines, as a JSON list: ["patched", "original"]'
         default: '["patched"]'
+      parts:
+        description: 'Which parts of the test files, as a JSON list'
+        default: '[0, 1, 2, 3, 4, 5, 6, 7]'
+      of:
+        description: 'In how many parts they are split'
+        default: '8'
 
 permissions:
   contents: read
@@ -23,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: ${{ fromJSON(inputs.engines) }}
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: ${{ fromJSON(inputs.parts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,8 +63,13 @@ jobs:
         run: |
           blood pkg fetch
           set -o pipefail
-          # Every eighth file is one part's. A test that hangs is named instead of taking the others with it.
-          grep -rlE '^test ' pkg --include='*.blood' | sort | awk 'NR % 8 == ${{ matrix.part }}' > files.txt
+          # A test that hangs is named instead of taking the others with it, and one that takes all memory leaves its log.
+          grep -rlE '^test ' pkg --include='*.blood' | sort | awk 'NR % ${{ inputs.of }} == ${{ matrix.part }}' > files.txt
           wc -l files.txt
-          BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 timeout 4800 blood test --timeout 300 --all-reaching $(cat files.txt) 2>&1 | tee tests.txt | grep -E 'fail|refused|timeout|timed out|panic|listed=' | tail -80
+          cat files.txt
+          sudo systemd-run --scope -q -p MemoryMax=14G -p MemorySwapMax=20G --uid=$(id -u) --setenv=PATH="$HOME/.blood/bin:$PATH" --setenv=HOME="$HOME" \
+            --setenv=BLOOD_TEST_COHORT=1 --setenv=BLOOD_TEST_VM=1 timeout 4800 blood test --timeout 300 --all-reaching $(cat files.txt) > tests.txt 2>&1 || bad=1
+          grep -E '  fail|refused|imeout|timed out|panic|Killed|listed=' tests.txt | cut -c1-300 | tail -80 || true
+          tail -5 tests.txt | cut -c1-300; free -m
           tail -1 tests.txt >> "$GITHUB_STEP_SUMMARY"
+          exit ${bad:-0}
