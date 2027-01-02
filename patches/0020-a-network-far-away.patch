@@ -10,6 +10,29 @@
  /// Ask what fonts the system has on first demand.
  pub fn Host.start_fonts(mut h: Host) {
      if !(h.font.phase is .Off) { return }
+--- a/pkg/engine/web/win_popup.blood
++++ b/pkg/engine/web/win_popup.blood
+@@ -261,6 +261,20 @@ priv fn open_apart(mut h: Host, url: str, quiet: bool, name: str, alone: bool =
+     }
+ }
+ 
++/// Where a window that a page opened is, or where it goes to while it is still blank.
++pub fn Host.opening(mut h: Host, i: u64) -> str {
++    if h.tops[i].submission is .Some(r) { return r.url.clone() }
++    let doc = h.tops[i].doc
++    if doc == NO_SLOT { return "" }
++    let next = frame_view(h, doc).popup_url.clone()
++    if !next.is_empty() { return next }
++    let back = h.at
++    h.enter(doc)
++    let url = h.doc.url.clone()
++    h.enter(back)
++    url
++}
++
+ priv fn take_opening(mut h: Host, doc: u32) -> Option<net.Request> {
+     for top in mut h.tops {
+         if top.doc == doc && top.submission.is_some() { return std.mem.take(mut top.submission) }
 --- a/pkg/net/csp_origin.blood
 +++ b/pkg/net/csp_origin.blood
 @@ -1,7 +1,7 @@

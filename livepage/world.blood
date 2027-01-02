@@ -6,6 +6,9 @@
 namespace livepage
 
 /// Events that a page's loop sends itself, by number. The page's own numbers start at 1 and never get there.
+/// What the window says: a page with its two pipes, or cookies as JSON.
+const PAGE: u8 = 1
+const COOKIES: u8 = 2
 const CHANGES: net.ReqId = net.ReqId { raw: 0x7fff_ffff_ffff_fff0 }
 
 /// A cookie as the last page left it, and the turn in which that was.
@@ -29,18 +32,28 @@ fn Jar.news(j: Jar, since: u64) -> (Vec<net.Cookie>, u64) {
     (move out, j.turn)
 }
 
-fn run_network() needs { std.sys.Host, std.tasks.Tasks, Native, jsjit.RunGenerated } {
+/// `window` hears which cookies pages got, for a network process after this one or beside it.
+fn run_network(window: i32) needs { std.sys.Host, std.tasks.Tasks, Native, jsjit.RunGenerated } {
     let config = net.host_paths(net.Config { allow_file: false, cache_bytes: CACHE_BYTES })
     let jar = std.sync.Shared.new_mutex(Jar { kept: std.Map.new(), turn: 0 })
     scope {
         let pages = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         pages.push_linear(fork { index_fonts(config) })
         let b = std.bytes.Bytes.new()
-        while read_exactly(mut b, 16) {
+        while read_exactly(mut b, 5) {
+            let what = b.view_of()[0]
+            let size = std.bytes.load_u32_le(b.view_of(), 1).to_u64()
+            if size > LONGEST || !read_exactly(mut b, size) { break }
+            if what == COOKIES {
+                let told = net.cookies_from_json(std.text.from_utf8_lossy(b.view_of())) catch { _ => [] }
+                std.sync.Shared.with_mutex(jar, { j => j.learn(told) })
+                continue
+            }
+            if what != PAGE || size != 16 { break }
             let from = pipe(std.bytes.load_u64_le(b.view_of(), 0), false)
             let to = pipe(std.bytes.load_u64_le(b.view_of(), 8), true)
             if from < 0 || to < 0 { continue }
-            pages.push_linear(fork { serve_page(config, from, to, jar) })
+            pages.push_linear(fork { serve_page(config, from, to, window, jar) })
         }
         // The window has gone. Its pages can't outlive it, and nothing here is worth waiting for.
         Native.leave(0)
@@ -50,13 +63,13 @@ fn run_network() needs { std.sys.Host, std.tasks.Tasks, Native, jsjit.RunGenerat
 }
 
 /// One page's network, until the page goes.
-fn serve_page(config: net.Config, from: i32, to: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>)
+fn serve_page(config: net.Config, from: i32, to: i32, window: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, Native } {
     net.with_io_on_worker(config, { => () }, { move io, move _nothing => {
         let asked = io.rx.sink()
         scope {
             let hearing = fork { hear_page(from, asked) }
-            answer_page(mut io, to, jar)
+            answer_page(mut io, to, window, jar)
             // Closes the page's pipe first, so that a page that still talks hears that it is over.
             let _ = Native.close_pipe(to)
             io.close()
@@ -72,7 +85,7 @@ fn hear_page(from: i32, to: std.sync.Sink<net.Event>) needs { Native } {
     let _ = Native.close_pipe(from)
 }
 
-fn answer_page(mut io: net.Handle, to: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>) needs { Native } {
+fn answer_page(mut io: net.Handle, to: i32, window: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>) needs { Native } {
     let o = std.bytes.Bytes.new()
     let hello = std.buf.new<u8>()
     let seed: Vec<u8> = []
@@ -104,8 +117,8 @@ fn answer_page(mut io: net.Handle, to: i32, jar: std.sync.Shared<std.sync.Mutex<
                 }
                 if sets { io.send(.CookieChanges(CHANGES)) }
             }
-            .CookieList { id, cookies } => { if id == CHANGES { std.sync.Shared.with_mutex(jar, { j => j.learn(cookies) }) } }
-            .CookieBatch(cookies) => std.sync.Shared.with_mutex(jar, { j => j.learn(cookies) })
+            .CookieList { id, cookies } => { if id == CHANGES { got(jar, window, cookies) } }
+            .CookieBatch(cookies) => got(jar, window, cookies)
             other => {
                 let e = move other
                 let took = match e {
@@ -122,6 +135,19 @@ fn answer_page(mut io: net.Handle, to: i32, jar: std.sync.Shared<std.sync.Mutex<
             }
         }
     }
+}
+
+/// A page got these. The window hears of them in the order in which they were kept.
+fn got(jar: std.sync.Shared<std.sync.Mutex<Jar>>, window: i32, cookies: Vec<net.Cookie>) needs { Native } {
+    if cookies.is_empty() { return }
+    let o = std.bytes.Bytes.new()
+    let text = net.cookies_to_json(cookies)
+    o.push_u32_le(text.len().to_u32())
+    o.push_str(text)
+    std.sync.Shared.with_mutex(jar, { j =>
+        j.learn(cookies)
+        let _ = pour(window, o.view_of())
+    })
 }
 const HOUR: u64 = 3_600_000_000_000
 

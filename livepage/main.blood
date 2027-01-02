@@ -109,7 +109,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
             return if Native.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
         }
-        if args.len() == 1 && args[0] == "network" { run_network(); return 0 }
+        if args.len() == 2 && args[0] == "network" {
+            run_network(pipe(std.num.parse_u64(args[1]) ?? 0, true))
+            return 0
+        }
         if args.len() == 5 && args[0] == "page" { return locked_page(args[1..]) }
         if args.len() != 2 { std.sys.Stdio.eprintln("usage: livepage MEMORY BYTES"); return 2 }
         let bytes = std.num.parse_u64(args[1]) ?? 0
@@ -752,9 +755,7 @@ fn open_windows(mut l: Live, mut p: web.Page) needs { jsjit.RunGenerated, std.sy
         let context = p.host.tops[i].context
         let doc = p.host.tops[i].doc
         if context == 0 || p.host.tops[i].told || doc == web.NO_SLOT { continue }
-        p.host.enter(doc)
-        let url = p.host.doc.url.clone()
-        p.host.enter(p.top)
+        let url = p.host.opening(i)
         // It starts blank, and gets its address when its script or link goes on.
         if url is "" | "about:blank" { continue }
         p.host.tops[i].told = true
