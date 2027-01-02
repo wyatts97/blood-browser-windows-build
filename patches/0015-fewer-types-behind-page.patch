@@ -75,7 +75,8 @@
  }
  
  /// Give the painter what the canvases hold now. For a picture of the page as it is, without `screenshot_clip`.
- pub fn Page.show_canvases(mut p: Page) { cv_prepare(mut p) }
+-pub fn Page.show_canvases(mut p: Page) { cv_prepare(mut p) }
++pub fn Page.show_canvases(mut p: Page) { cv_prepare(mut p, true) }
  
  priv fn cv_pictures(mut h: Host) {
 -    for k in h.canvases.pictures.keys_view() {
