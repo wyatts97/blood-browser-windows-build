@@ -4,7 +4,7 @@
  pub struct CanvasBook {
      priv placeholders: Map<u64, Handle> = Map.new()
      priv nodes: Map<u64, Ref> = Map.new()
--    priv pictures: Map<u64, u32> = Map.new()
+-    priv pictures: base.WideIndex = base.WideIndex {}
 -    /// What `edits` was, plus one, when the picture was made.
 -    priv shown: Map<u64, u32> = Map.new()
 -    /// The last round of notes that the thread that draws was given.
@@ -67,12 +67,15 @@
          let taped = cv_notes(mut p.runtimes[realm].host.slots.canvas_rendering_context2_d.at[r.ix].ctx, at.to_u64(), known)
          if old { p.host.pictures.retape(at, move taped); return }
          p.host.pictures.items.push(.Taped(move taped))
-@@ -429,14 +437,11 @@ priv fn cv_refresh(mut p: Page, k: u64, pixels: bool) {
+@@ -429,17 +437,14 @@ priv fn cv_refresh(mut p: Page, k: u64, pixels: bool) {
          if old { p.host.pictures.repaint(at, move map); return }
          p.host.pictures.items.push(.Pixels(move map))
      }
 -    p.host.canvases.pictures.insert(k, at)
  }
+ 
+ /// Give the painter what the canvases hold now. For a picture of the page as it is, without `screenshot_clip`.
+ pub fn Page.show_canvases(mut p: Page) { cv_prepare(mut p) }
  
  priv fn cv_pictures(mut h: Host) {
 -    for k in h.canvases.pictures.keys_view() {
@@ -100,25 +103,9 @@
 +        }
      }
  }
---- a/pkg/engine/web/event_activation.blood
-+++ b/pkg/engine/web/event_activation.blood
-@@ -239,11 +239,11 @@ priv fn notify_details(mut rt: js.Runtime, ix: u32) {
-     let node = base.NodeId { ix }
-     // Fragment parsing can put the node in a template after queuing its task.
-     if in_template(rt.host, node) {
--        if fresh { let _ = rt.host.view.scripts.template_details.insert(ix) }
-+        if fresh { rt.host.view.scripts.note_details(ix) }
-         return
-     }
-     // A detached toggle also satisfies any notification deferred by a template.
--    let _ = rt.host.view.scripts.template_details.remove(ix)
-+    let _ = rt.host.view.scripts.forget_details(ix)
-     let open = rt.host.doc.has_attr(node, base.atom.OPEN)
-     let h = ToggleEvent_new(mut rt, "toggle", ToggleEventInit {
-         old_state: if was_open { "open" } else { "closed" }, new_state: if open { "open" } else { "closed" }
 --- a/pkg/engine/web/host_lend.blood
 +++ b/pkg/engine/web/host_lend.blood
-@@ -27,6 +27,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
+@@ -28,6 +28,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
      std.mem.swap(mut a.tops, mut b.tops)
      std.mem.swap(mut a.sweep_at, mut b.sweep_at)
      std.mem.swap(mut a.swept, mut b.swept)
@@ -126,59 +113,9 @@
      std.mem.swap(mut a.journals, mut b.journals)
      std.mem.swap(mut a.came, mut b.came)
      std.mem.swap(mut a.carry, mut b.carry)
---- a/pkg/engine/web/loader_scan.blood
-+++ b/pkg/engine/web/loader_scan.blood
-@@ -49,7 +49,7 @@ pub fn Host.inserted(mut h: Host, top: base.NodeId) {
-                 if !h.view.csp.is_empty() && h.doc.has_attr(at, base.atom.STYLE) { csp_style_attribute(mut h, at) }
-                 image_connected(mut h, at, top)
-             } else { discover(mut h, at) }
--            if h.doc.is_element(at, base.atom.DETAILS) && h.view.scripts.template_details.remove(at.ix) {
-+            if h.doc.is_element(at, base.atom.DETAILS) && h.view.scripts.forget_details(at.ix) {
-                 note_unfolded(mut h, at)
-             }
-             queue_autofocus(mut h, at)
---- a/pkg/engine/web/loader_scripts.blood
-+++ b/pkg/engine/web/loader_scripts.blood
-@@ -48,7 +48,8 @@ pub struct Scripts {
-     /// `<details open>` from markup, by node, until their `toggle` has been.
-     pub unfolded: Vec<u32> = []
-     /// Open details in template contents have no task until connected.
--    pub template_details: Set<u32> = Set.new()
-+    /// Few, so a list will do. A set would be six more types behind Page.
-+    pub template_details: Vec<u32> = []
-     /// `<svg>` elements inside others that the parser made, until their `load` has been.
-     pub drawings: Vec<base.NodeId> = []
-     /// The parser made some, and their first nodes haven't been told yet.
-@@ -220,6 +221,15 @@ priv fn run_script(mut p: Page, ix: u32) {
-     if p.host.view.scripts.opens == opens { load_ended(mut p.host) }
- }
- 
-+pub fn Scripts.note_details(mut s: Scripts, ix: u32) { if !s.template_details.contains(ix) { s.template_details.push(ix) } }
-+/// Whether they were noted. They aren't any more.
-+pub fn Scripts.forget_details(mut s: Scripts, ix: u32) -> bool {
-+    for i in 0..s.template_details.len() {
-+        if s.template_details[i] == ix { let _ = try s.template_details.swap_remove(i); return true }
-+    }
-+    false
-+}
-+
- /// Whether `script_tasks` would do nothing in this document. Entering one moves all of it, and this is asked between any
- /// two tasks. It has to name everything that loop looks at.
- priv fn rests(p: Page, doc: u32) -> bool {
---- a/pkg/engine/web/parser_events.blood
-+++ b/pkg/engine/web/parser_events.blood
-@@ -35,7 +35,7 @@ priv fn in_template(h: Host, n: base.NodeId) -> bool {
- priv fn note_unfolded(mut h: Host, n: base.NodeId) {
-     if !h.doc.is_element(n, base.atom.DETAILS) || !h.doc.has_attr(n, base.atom.OPEN) { return }
-     if in_template(h, n) {
--        let _ = h.view.scripts.template_details.insert(n.ix)
-+        h.view.scripts.note_details(n.ix)
-         return
-     }
-     h.view.scripts.unfolded.push(n.ix)
 --- a/pkg/raster/canvas.blood
 +++ b/pkg/raster/canvas.blood
-@@ -583,7 +583,12 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
+@@ -592,7 +592,12 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
  /// The current transform and clip still apply inside, and `save`/`restore` must balance there.
  /// A discarded layer still scopes state but has no pixels to draw on or composite.
  pub fn Canvas.push_layer(mut c: Canvas, alpha: f32, blend: Blend, move filters: Vec<Filter>, discard: bool = false) {

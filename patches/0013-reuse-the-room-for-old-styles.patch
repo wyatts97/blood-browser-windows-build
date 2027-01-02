@@ -70,7 +70,7 @@
  }
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -491,6 +491,8 @@ pub linear struct Host {
+@@ -525,6 +525,8 @@ pub linear struct Host {
      objected: bool = false
      /// Heaps of such documents, made new and waiting for a document.
      pub free_heaps: Vec<u32> = []
@@ -81,7 +81,7 @@
      pub loads: Map<u64, Pending>
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -122,6 +122,7 @@ pub fn Host.ensure_style(mut h: Host) {
+@@ -133,6 +133,7 @@ pub fn Host.ensure_style(mut h: Host) {
              if h.o.trace_layout { trace_solved(mut h) }
              if h.o.check_layout { check_pass(h,true) }
          }

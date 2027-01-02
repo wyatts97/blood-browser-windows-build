@@ -1,6 +1,6 @@
 --- a/pkg/engine/web/inspect.blood
 +++ b/pkg/engine/web/inspect.blood
-@@ -60,6 +60,11 @@ pub linear struct Tools {
+@@ -60,6 +60,12 @@ pub linear struct Tools {
      pub window_x: i32 = 0
      pub window_y: i32 = 0
      pub minimized: bool = false
@@ -9,12 +9,13 @@
 +    /// Counts what may have changed the cookies, and the answer to `AllCookies(net.WIRE)`.
 +    pub cookie_turns: u64 = 0
 +    pub jar: Option<Vec<net.Cookie>> = .None
-     pub force_focus: bool = false
++    pub force_focus: bool = false
      /// Emulated delay in ms and bytes per second down, for `navigator.connection`. 0 is no limit.
      pub net_delay: f64 = 0.0
+     pub net_down: f64 = 0.0
 --- a/pkg/engine/web/loader_events.blood
 +++ b/pkg/engine/web/loader_events.blood
-@@ -26,7 +26,9 @@ pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+@@ -27,7 +27,9 @@ pub fn Host.on_event(mut h: Host, move ev: net.Event) {
      if ev is .CookieBatch(cookies) { h.publish_cookie_batch(cookies); return }
      if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
      let id = event_id(ev)
@@ -26,20 +27,20 @@
      }
 --- a/pkg/engine/web/page.blood
 +++ b/pkg/engine/web/page.blood
-@@ -176,6 +176,12 @@ priv fn pump_one(mut p: Page, until: u64) -> bool {
- pub fn Page.goto(mut p: Page, url: str) -> Loaded fails { LoadError } { p.goto_timed(url, 30_000)? }
+@@ -176,6 +176,12 @@ priv fn pump_one(mut p: Page, until: u64) -> bool needs { jsjit.RunGenerated } {
+ pub fn Page.goto(mut p: Page, url: str) -> Loaded needs { jsjit.RunGenerated } fails { LoadError } { p.goto_timed(url, 30_000)? }
  
- pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails { LoadError } {
+ pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded needs { jsjit.RunGenerated } fails { LoadError } {
 +    p.start(url, timeout_ms)?
 +    p.committed(p.host.deadline)?
 +}
 +
 +/// Begin to load `url` and answer at once. `pump` does the rest, and `host.view` tells how it went.
-+pub fn Page.start(mut p: Page, url: str, timeout_ms: u64) fails { LoadError } {
++pub fn Page.start(mut p: Page, url: str, timeout_ms: u64) needs { jsjit.RunGenerated } fails { LoadError } {
      let until = deadline_in(timeout_ms)
      p.host.deadline = until
      let target = absolute(url)?
-@@ -183,7 +189,15 @@ pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails {
+@@ -183,7 +189,15 @@ pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded needs {
      p.host.view.arrival = .Auto
      if p.host.view.phase is .Empty { journal_begin(mut p.host, p.host.at, target, .None) } else { restart_window(mut p, target) }
      p.host.navigate(target, "")
@@ -58,7 +59,7 @@
  /// Load `text` as the document at `url`.
 --- a/pkg/engine/web/page_runtime.blood
 +++ b/pkg/engine/web/page_runtime.blood
-@@ -164,7 +164,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
+@@ -180,7 +180,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool needs { jsjit.RunG
          return true
      }
      let over = rt.terminated && !rt.out_of_memory && budget != 0 && now() >= budget && (budget == cutoff || !evaluation)
@@ -69,7 +70,7 @@
          if micro { rt.jobs.clear(); rt.next_job = 0 }
 --- a/pkg/engine/web/storage_area.blood
 +++ b/pkg/engine/web/storage_area.blood
-@@ -128,6 +128,7 @@ pub fn Host.set_local_storage(mut h: Host, origin: str, items: Vec<(str, str)>)
+@@ -143,6 +143,7 @@ pub fn Host.set_local_storage(mut h: Host, origin: str, items: Vec<(str, str)>)
  /// pending page resources. An offline test realm has no cookie authority.
  priv fn cookies(mut h: Host, line: str) -> str {
      if h.io.waker.is_none() { return "" }

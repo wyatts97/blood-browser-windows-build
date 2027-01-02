@@ -1,6 +1,6 @@
 --- a/pkg/paint/reel.blood
 +++ b/pkg/paint/reel.blood
-@@ -616,11 +616,14 @@ priv fn send(mut p: Painter, key: u64, move what: Cargo) {
+@@ -627,11 +627,14 @@ priv fn send(mut p: Painter, key: u64, move what: Cargo) {
      p.c.reel.cargo.push((key, move what))
  }
  
@@ -16,7 +16,7 @@
              if !has_sent(p.cache, key) {
                  let round = images.stamps.lookup(ix) ?? 0
                  send(mut p, key, .Taped(Taped { id: ix.to_u64(), round, w: bm.w, h: bm.h, fresh: true, tape: raster.Tape.new(), pixels: bm.clone() }))
-@@ -628,12 +631,12 @@ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
+@@ -639,12 +642,12 @@ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
              .Some(key)
          }
          .Taped(t) => {
@@ -33,11 +33,10 @@
          }
 --- a/pkg/paint/render_tests.blood
 +++ b/pkg/paint/render_tests.blood
-@@ -577,3 +577,12 @@ test "direct render_with callers without scene_for reflect same-document stylesh
-     assert pixel(after, 15, 15) == rgb(0, 0, 255)
-     assert after.px == fresh.px
+@@ -598,3 +598,11 @@ test "PNG unpremultiply agrees with rounded division for every byte and partial
+         }
+     }
  }
-+
 +test "no two pictures get the same key" {
 +    for salt in [1u64, 0x1234_5678, 0xffff_ffff_0000_0000] {
 +        let seen: Set<u64> = Set.new()

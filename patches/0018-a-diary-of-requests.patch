@@ -1,3 +1,34 @@
+--- a/pkg/engine/web/canvas_notes_tests.blood
++++ b/pkg/engine/web/canvas_notes_tests.blood
+@@ -22,7 +22,7 @@ priv const NOTED_SCENE: str = """
+     const all = () => { const c = canvas.getContext('2d'); return c.getImageData(0, 0, canvas.width, canvas.height).data.join(); };
+ """
+ 
+-priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw, std.sys.IoError } {
++priv fn noted_after(noted: bool, steps: u64) -> str needs { jsjit.RunGenerated } fails { js.Throw, std.sys.IoError } {
+     let rt = js.Runtime.new()?
+     defer rt.close()
+     rt.host.tools.glass.on = noted
+@@ -34,10 +34,13 @@ priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw, std.sys.Io
+ }
+ 
+ test "a canvas that is only noted reads back like one that is drawn on" {
++    provide { jsjit.RunGenerated.Off } {
+     for n in 1u64..15 { assert noted_after(true, n)? == noted_after(false, n)? }
++    }
+ }
+ 
+ test "the thread that draws gets every step once, whichever pictures it was given" {
++    provide { jsjit.RunGenerated.Off } {
+     for skip in 1u64..5 {
+         let rt = js.Runtime.new()?
+         defer rt.close()
+@@ -61,4 +64,5 @@ test "the thread that draws gets every step once, whichever pictures it was give
+             assert far.backing().px == here.px
+         }
+     }
++    }
+ }
 --- a/pkg/net/judge.blood
 +++ b/pkg/net/judge.blood
 @@ -15,6 +15,7 @@ pub fn Handle.tell(h: Handle, move message: Vec<u8>) { if h.judge is .Some(out)
@@ -85,7 +116,7 @@
      tx.release()
 --- a/pkg/net/protocol.blood
 +++ b/pkg/net/protocol.blood
-@@ -393,6 +393,8 @@ pub linear struct Handle {
+@@ -430,6 +430,8 @@ pub linear struct Handle {
      pub waker: Option<std.sys.Waker>
      /// Whoever decides about requests gets a message for each. See `judge.blood`.
      pub judge: Option<std.sync.Sink<Vec<u8>>> = .None

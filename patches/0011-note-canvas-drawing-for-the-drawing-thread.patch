@@ -1,3 +1,14 @@
+--- a/pkg/css/twins.blood
++++ b/pkg/css/twins.blood
+@@ -28,7 +28,7 @@ priv fn alike(doc: dom.Document, a: base.NodeId, b: base.NodeId) -> bool {
+     for i in 0..x.classes.len() { if x.classes[i] != y.classes[i] { return false } }
+     // The same attributes, whatever their values are.
+     if x.attrs.len() != y.attrs.len() { return false }
+-    for i in 0..x.attrs.len() { if x.attrs[i].name != y.attrs[i].name { return false } }
++    for i in 0..x.attrs.len() { if x.attrs[i].name != y.attrs[i].name || !(x.attrs[i].ns == y.attrs[i].ns) { return false } }
+     match doc.attr(a, base.atom.TYPE) {
+         .Some(v) => doc.attr(b, base.atom.TYPE) is .Some(w) && v == w
+         .None => !doc.has_attr(b, base.atom.TYPE)
 --- a/pkg/engine/web/canvas_colors.blood
 +++ b/pkg/engine/web/canvas_colors.blood
 @@ -37,7 +37,7 @@ priv fn cv_convert(mut b: raster.Bitmap, from: PredefinedColorSpace, to: Predefi
@@ -12,7 +23,7 @@
 --- a/pkg/engine/web/canvas_context.blood
 +++ b/pkg/engine/web/canvas_context.blood
 @@ -8,6 +8,8 @@ pub struct CanvasBook {
-     priv pictures: Map<u64, u32> = Map.new()
+     priv pictures: base.WideIndex = base.WideIndex {}
      /// What `edits` was, plus one, when the picture was made.
      priv shown: Map<u64, u32> = Map.new()
 +    /// The last round of notes that the thread that draws was given.
@@ -130,8 +141,8 @@
 +    p.host.canvases.pictures.insert(k, at)
  }
  
- priv fn cv_pictures(mut h: Host) {
-@@ -426,6 +462,7 @@ pub fn CanvasState_begin_layer(mut rt: js.Runtime, this: Ref, options: CanvasLay
+ /// Give the painter what the canvases hold now. For a picture of the page as it is, without `screenshot_clip`.
+@@ -429,6 +465,7 @@ pub fn CanvasState_begin_layer(mut rt: js.Runtime, this: Ref, options: CanvasLay
      let pixels = cv(rt,this).surface.w.to_u64()*cv(rt,this).surface.h.to_u64()
      if n >= 64 || pixels*(n+1) > 67108864 || cv(rt,this).stack.len() >= 4096 { fail rt.range_error("Canvas layer limit") }
      edit_cv(mut rt.host.slots,this) { mut c =>
@@ -182,7 +193,7 @@
  }
  
  priv fn cv_element(rt: js.Runtime, n: base.NodeId) -> ImageBitmap {
-@@ -50,7 +50,10 @@ priv fn cv_source(mut rt: js.Runtime, value: js.Value, extended: bool) -> ImageB
+@@ -50,7 +50,10 @@ priv fn cv_source(mut rt: js.Runtime, value: js.Value, extended: bool, bitmap: b
      let r = unwrap(rt,value)
      let id = Handle { ix:r.ix }
      let out = ImageBitmap {}
@@ -194,7 +205,7 @@
      else if r.cls == CLS_OFFSCREEN_CANVAS { out = cv_offscreen(rt,id) }
      else if r.cls == CLS_IMAGE_BITMAP { out = rt.host.slots.image_bitmap.at[r.ix].clone() }
      else if r.cls == CLS_IMAGE_DATA && extended {
-@@ -99,6 +102,7 @@ pub fn CanvasPattern_set_transform(mut rt: js.Runtime, this: Handle, init: DOMMa
+@@ -105,6 +108,7 @@ pub fn CanvasPattern_set_transform(mut rt: js.Runtime, this: Handle, init: DOMMa
  
  priv fn cv_pattern(mut c: Drawing, pat: CanvasPattern, path: raster.Path, rule: raster.FillRule, stroke: bool, strikes: Option<view CvStrikes>) {
      c.edits += 1
@@ -202,8 +213,8 @@
      let q = cv_sample(c.state)
      let alpha = c.state.alpha.to_f32()
      let n = cv_passes(c.state)
-@@ -123,6 +127,7 @@ priv fn cv_image_rect(b: raster.Bitmap) -> base.Rect { base.Rect { x:0.0,y:0.0,w
- priv fn cv_image(mut rt: js.Runtime, r: Ref, b: ImageBitmap, src: base.Rect, dst: base.Rect) {
+@@ -129,6 +133,7 @@ priv fn cv_image_rect(b: raster.Bitmap) -> base.Rect { base.Rect { x:0.0,y:0.0,w
+ priv fn cv_image(mut rt: js.Runtime, r: Ref, b: ImageBitmap, src: base.Rect, dst: base.Rect) needs { jsjit.RunGenerated } {
      if src.is_empty() || dst.is_empty() || b.bm.w == 0 || raster.invert(cv(rt,r).surface.transform()).is_none() { return }
      edit_cv(mut rt.host.slots,r) { mut c =>
 +        cv_settle(mut c)
@@ -376,7 +387,7 @@
  }
 --- a/pkg/engine/web/page.blood
 +++ b/pkg/engine/web/page.blood
-@@ -596,7 +596,7 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
+@@ -600,7 +600,7 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
          fail LoadError { kind: .Unsupported, message: "the picture would be ${clip.w.to_u32()} by ${clip.h.to_u32()} CSS px, too big" }
      }
      snapshot_ranges(mut p)
@@ -387,7 +398,7 @@
  
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -850,7 +850,7 @@ pub fn Page.present(mut p: Page) -> bool {
+@@ -903,7 +903,7 @@ pub fn Page.present(mut p: Page) -> bool needs { jsjit.RunGenerated } {
          for x in before { if p.host.parked[x.0].view.size != x.1 && p.host.parked[x.0].view.phase is .Complete { resized.push(x.0) } }
      }
      p.host.enter(back)
@@ -396,6 +407,19 @@
      // Pictures and fonts that only styles name are asked for once something would show them.
      if p.host.view.phase is .Interactive | .Complete { let _ = p.host.start_late_loads() }
      p.host.enter(back)
+--- a/pkg/paint/display.blood
++++ b/pkg/paint/display.blood
+@@ -116,6 +116,10 @@ pub fn Device.restore(mut c: Device) {
+     if c.film { c.reel.restore(); return }
+     if c.record { c.ops.push(.Restore) } else { c.canvas.restore() }
+ }
++/// Shapes from here on have hard edges, or smooth ones again.
++pub fn Device.set_crisp(mut c: Device, on: bool) {
++    if c.film { c.reel.set_crisp(on) } else { c.canvas.crisp = on }
++}
+ pub fn Device.concat(mut c: Device, m: base.Affine) {
+     if c.film { c.reel.concat(m); return }
+     if c.record { c.ops.push(.Concat(m)) } else { c.canvas.concat(m) }
 --- a/pkg/paint/images.blood
 +++ b/pkg/paint/images.blood
 @@ -4,6 +4,8 @@ namespace paint
@@ -426,7 +450,7 @@
  /// An image file and what its header says. `w` and `h` are the size after EXIF orientation.
  pub struct Encoded {
      pub bytes: Vec<u8>
-@@ -79,6 +93,7 @@ pub fn Images.find(im: Images, url: str) -> Option<u32> {
+@@ -89,6 +103,7 @@ pub fn Images.find_slot(im: Images, url: str) -> Option<u32> {
  pub fn Picture.natural(p: Picture) -> layout.Replaced {
      match p {
          .Pixels(b) => sized(b.w, b.h)
@@ -434,7 +458,7 @@
          .Encoded(e) => sized(e.w, e.h)
          .Vector(d) => if stretches(d, svg_root(d)) { sized(0, 0) } else { svg_natural(d, svg_root(d)) }
          .Broken => layout.Replaced { w: 0.0, h: 0.0, ratio: 0.0 }
-@@ -346,6 +361,11 @@ priv fn tiff_int(t: [u8], at: u64, len: u64, little: bool) -> u64 {
+@@ -387,6 +402,11 @@ priv fn tiff_int(t: [u8], at: u64, len: u64, little: bool) -> u64 {
      v
  }
  
@@ -457,7 +481,7 @@
      }
  }
  
-@@ -323,7 +323,7 @@ pub fn picture_bitmap(mut db: fonts.FontDb, images: Images, ix: u32) -> Option<r
+@@ -324,7 +324,7 @@ pub fn picture_bitmap(mut db: fonts.FontDb, images: Images, ix: u32) -> Option<r
      match images.items[ix] {
          .Pixels(b) => return .Some(b.clone())
          .Encoded(e) => return e.decode(e.w.to_f32(), e.h.to_f32())
@@ -468,7 +492,16 @@
      let size = images.items[ix].natural()
 --- a/pkg/paint/reel.blood
 +++ b/pkg/paint/reel.blood
-@@ -43,7 +43,7 @@ const FAR_ROW: f32 = 1_000_000_000.0
+@@ -6,6 +6,8 @@ namespace paint
+ priv enum Step {
+     Save, Restore
+     Concat(base.Affine)
++    /// Whether shapes have hard edges from here on. Saving doesn't keep it.
++    Crisp(bool)
+     Clip(base.Rect)
+     ClipPath(raster.Path, raster.FillRule)
+     Rect(base.Rect, base.Color)
+@@ -43,7 +45,7 @@ const FAR_ROW: f32 = 1_000_000_000.0
  pub struct Use { pub key: u64, pub w: f32, pub h: f32 }
  
  /// A picture on its way to the threads that draw.
@@ -477,7 +510,44 @@
  
  pub struct Reel {
      priv steps: Vec<Step> = []
-@@ -621,7 +621,15 @@ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
+@@ -71,6 +73,7 @@ pub struct Reel {
+     // While it is made:
+     priv slots: Map<u64, u32> = Map.new()
+     priv now: Held
++    priv crisp: bool = false
+     priv held: Vec<Held> = []
+     priv open: Vec<u32> = []
+ }
+@@ -180,6 +183,7 @@ priv fn row(v: f32) -> i32 {
+ priv fn Reel.state(r: Reel) -> u64 {
+     // Without its place, which is part of what is drawn.
+     let n = mix_f(mix_f(r.now.shape, r.now.m.a, r.now.m.b), r.now.m.c, r.now.m.d)
++    if r.crisp { n = stir(n, 41) }
+     mix_box(n, base.IDENTITY, rect(r.now.x0, r.now.y0, r.now.x1 - r.now.x0, r.now.y1 - r.now.y0))
+ }
+ 
+@@ -271,6 +275,12 @@ fn Reel.restore(mut r: Reel) {
+     r.quiet(.Restore)
+ }
+ 
++fn Reel.set_crisp(mut r: Reel, on: bool) {
++    if r.crisp == on { return }
++    r.crisp = on
++    r.quiet(.Crisp(on))
++}
++
+ fn Reel.concat(mut r: Reel, m: base.Affine) {
+     r.now.m = r.now.m.mul(m)
+     r.quiet(.Concat(m))
+@@ -549,6 +559,7 @@ priv fn Reel.play_part(r: Reel, mut c: raster.Canvas, left: i32, top: i32, more:
+             .Concat(m) => c.concat(m)
+             .Clip(b) => c.clip_rect(b)
+             .ClipPath(p, rule) => c.clip_path(p, rule)
++            .Crisp(on) => { c.crisp = on }
+             .Layer(alpha, blend, filters) => {
+                 if !seen { i = t.end.to_u64() + 1; continue }
+                 reach.push(far + raster.reach_of(filters))
+@@ -621,7 +632,15 @@ priv fn key_of(mut p: Painter, images: Images, ix: u32) -> Option<u64> {
      match images.items[ix] {
          .Pixels(bm) => {
              let key = stir(stir(p.cache.salt ^ 52, ix.to_u64()), (images.stamps.lookup(ix) ?? 0).to_u64())
@@ -520,12 +590,32 @@
              .File(e) => {
                  for u in reel.uses { if u.key == key { stock.insert(key, e.decode(u.w, u.h) ?? raster.Bitmap { w: 0, h: 0, px: [] }) } }
              }
+--- a/pkg/paint/svg.blood
++++ b/pkg/paint/svg.blood
+@@ -574,7 +574,7 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
+         let crisp = svg_crisp(g,n)
+         for step in svg_order(g,n) {
+             // Markers have a shape-rendering of their own.
+-            p.c.canvas.crisp = crisp && step < 2
++            p.c.set_crisp(crisp && step < 2)
+             if step == 0 {
+                 if a.paint_fill.is_some() && d.atoms.text(d.at(a.paint_fill).name) == "pattern" {
+                     svg_pattern(mut p,mut db,g,a.paint_fill,a,bounds,q,depth+1,mut budget)
+@@ -587,7 +587,7 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
+                 svg_markers(mut p,mut db,g,n,a,q,depth,mut budget)
+             }
+         }
+-        p.c.canvas.crisp = false
++        p.c.set_crisp(false)
+     }
+     if mask.is_some() { svg_mask(mut p,mut db,g,mask,bounds,a.size,depth,mut budget) }
+     if layer { p.c.pop_layer() }
 --- a/pkg/raster/canvas.blood
 +++ b/pkg/raster/canvas.blood
-@@ -33,6 +33,10 @@ pub struct Canvas {
-     priv most: u64 = 0xffff_ffff_ffff_ffff
-     priv scan: Scan
+@@ -35,6 +35,10 @@ pub struct Canvas {
      priv line: Vec<u8>
+     /// Shapes have hard edges: a pixel is painted when its centre is inside. Clips stay smooth.
+     pub crisp: bool = false
 +    /// Without pixels: what is drawn goes on `tape` (tape.blood), and `open` counts its open layers.
 +    priv notes: bool = false
 +    priv open: u32 = 0
@@ -533,7 +623,7 @@
  }
  
  @derive(Copy)
-@@ -133,11 +137,13 @@ fn Canvas.touch(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) {
+@@ -135,11 +139,13 @@ fn Canvas.touch(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32) {
  }
  
  pub fn Canvas.save(mut c: Canvas) {
@@ -547,7 +637,7 @@
      let floor = if c.layers.len() > 0 { c.layers[c.layers.len() - 1].states } else { 0 }
      if c.states.len() <= floor { return }
      c.pop_state()
-@@ -152,9 +158,12 @@ fn Canvas.pop_state(mut c: Canvas) {
+@@ -154,9 +160,12 @@ fn Canvas.pop_state(mut c: Canvas) {
      c.masks.truncate(s.masks)
  }
  
@@ -562,7 +652,7 @@
  
  pub fn Canvas.transform(c: Canvas) -> base.Affine { c.m }
  
-@@ -178,7 +187,7 @@ fn upright(m: base.Affine, r: base.Rect) -> Option<Box> {
+@@ -180,7 +189,7 @@ fn upright(m: base.Affine, r: base.Rect) -> Option<Box> {
  }
  
  pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
@@ -571,7 +661,7 @@
          c.clip.cut(b.x0, b.y0, b.x1, b.y1)
          return
      }
-@@ -188,6 +197,12 @@ pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
+@@ -190,6 +199,12 @@ pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
  }
  
  pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) {
@@ -584,7 +674,7 @@
      if path_box(p) is .Some(r) && upright(c.m, r) is .Some(b) {
          c.clip.cut(b.x0, b.y0, b.x1, b.y1)
          return
-@@ -277,6 +292,7 @@ fn path_box(p: Path) -> Option<base.Rect> {
+@@ -279,6 +294,7 @@ fn path_box(p: Path) -> Option<base.Rect> {
  
  pub fn Canvas.fill_rect(mut c: Canvas, r: base.Rect, color: base.Color) {
      if color.a == 0 { return }
@@ -592,7 +682,7 @@
      let px = premul(color)
      if upright(c.m, r) is .Some(b) {
          if c.half.is_empty() && c.clip.mask == NO_MASK && !c.clip.soft && is_whole(b.x0) && is_whole(b.y0) && is_whole(b.x1) && is_whole(b.y1) {
-@@ -315,11 +331,13 @@ fn row_of(mut bm: Bitmap, ox: i32, oy: i32, x0: i32, x1: i32, y: i32) -> [u8] {
+@@ -317,11 +333,13 @@ fn row_of(mut bm: Bitmap, ox: i32, oy: i32, x0: i32, x1: i32, y: i32) -> [u8] {
  pub fn Canvas.bound_work(mut c: Canvas) { c.most = 4_000_000_000 + 400 * c.w.to_u64() * c.h.to_u64() }
  
  fn Canvas.afford(mut c: Canvas, w: u32, h: u32, each: u64) -> bool {
@@ -606,7 +696,7 @@
      let ink = Ink { sh: shader(s, c.m), tex: Texture {}, alpha: 255, blend }
      c.fill_ink(p, c.m, rule, ink, no_image())
  }
-@@ -565,6 +583,7 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
+@@ -574,6 +592,7 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
  /// The current transform and clip still apply inside, and `save`/`restore` must balance there.
  /// A discarded layer still scopes state but has no pixels to draw on or composite.
  pub fn Canvas.push_layer(mut c: Canvas, alpha: f32, blend: Blend, move filters: Vec<Filter>, discard: bool = false) {
@@ -614,7 +704,7 @@
      c.save()
      let r = c.clip
      if discard { r.x1 = r.x0 }
-@@ -617,6 +636,7 @@ pub fn Canvas.pop_layer(mut c: Canvas) { c.pop_tinted_layer(.None) }
+@@ -626,6 +645,7 @@ pub fn Canvas.pop_layer(mut c: Canvas) { c.pop_tinted_layer(.None) }
  /// For an unbounded Canvas 2D operator the layer is an alpha mask; tint it
  /// only when applying the operator across the destination clip.
  pub fn Canvas.pop_tinted_layer(mut c: Canvas, tint: Option<[f32;4]>) {
@@ -624,14 +714,14 @@
      c.pop_state()
 --- a/pkg/raster/stroke.blood
 +++ b/pkg/raster/stroke.blood
-@@ -451,6 +451,7 @@ fn stretch(m: base.Affine) -> f32 { max32((m.a * m.a + m.b * m.b).sqrt(), (m.c *
+@@ -510,6 +510,7 @@ fn Canvas.stroke_under(mut c: Canvas, p: Path, st: Stroke, s: Source, blend: Ble
  
  /// A width of 0 draws the thinnest line that's solid: one device pixel, however it's scaled.
  pub fn Canvas.stroke(mut c: Canvas, p: Path, st: Stroke, s: Source, blend: Blend) {
 +    if c.notes { c.note(.Stroke(p.clone(), st.clone(), s.clone(), blend)); return }
      if c.clip.is_empty() { return }
-     let ink = Ink { sh: shader(s, c.m), tex: Texture {}, alpha: 255, blend }
      if st.width == 0.0 {
+         let ink = Ink { sh: shader(s, c.m), tex: Texture {}, alpha: 255, blend }
 --- /dev/null
 +++ b/pkg/raster/tape.blood
 @@ -0,0 +1,74 @@

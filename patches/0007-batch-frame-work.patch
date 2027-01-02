@@ -1,14 +1,14 @@
 --- a/pkg/engine/js/checkpoint.blood
 +++ b/pkg/engine/js/checkpoint.blood
-@@ -102,6 +102,8 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
+@@ -110,6 +110,8 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
      rt.gc_stress = source.gc_stress
      rt.gc_due = source.gc_due
      rt.full_due = source.full_due
 +    rt.draining = source.draining
 +    rt.marked = source.marked
      rt.debt = source.debt
+     rt.gc_baseline = source.gc_baseline
      rt.gc_at = source.gc_at
-     rt.gc_min = source.gc_min
 --- a/pkg/engine/js/promise.blood
 +++ b/pkg/engine/js/promise.blood
 @@ -5,6 +5,8 @@ namespace js
@@ -20,13 +20,13 @@
  
  pub fn Runtime.new_promise(mut rt: Runtime) -> Value {
      let v = rt.new_object_with(rt.proto(P_PROMISE), CLASS_PROMISE, 6)
-@@ -141,8 +143,17 @@ pub fn Runtime.enqueue(mut rt: Runtime, f: Value) {
-     rt.jobs.push(Job { cause: rt.host.cause, kind: JOB_CALL, a: f, b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
+@@ -144,8 +146,17 @@ pub fn Runtime.enqueue(mut rt: Runtime, f: Value) {
+     rt.jobs.push(Job { client: rt.host.tools.asked || rt.host.scheduler.client_callback, cause: rt.host.cause, kind: JOB_CALL, a: f, b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
  }
  
--pub fn Runtime.run_jobs(mut rt: Runtime) fails { Throw } {
+-pub fn Runtime.run_jobs(mut rt: Runtime) needs { jsjit.RunGenerated } fails { Throw } {
 +/// Run the promises that wait, and those they add, or no more than `most` of them.
-+pub fn Runtime.run_jobs(mut rt: Runtime, most: u64 = ALL_JOBS) fails { Throw } {
++pub fn Runtime.run_jobs(mut rt: Runtime, most: u64 = ALL_JOBS) needs { jsjit.RunGenerated } fails { Throw } {
 +    // Two documents can settle promises of each other in turn. The queue is worked through once, from the front.
 +    if rt.draining { return }
 +    rt.draining = true
@@ -39,7 +39,7 @@
          rt.safepoint()
          rt.poll()?
          let i = rt.next_job
-@@ -178,7 +189,13 @@ pub fn Runtime.run_jobs(mut rt: Runtime) fails { Throw } {
+@@ -183,7 +194,13 @@ pub fn Runtime.run_jobs(mut rt: Runtime) needs { jsjit.RunGenerated } fails { Th
      rt.poll()?
  }
  
@@ -48,14 +48,14 @@
 +    rt.jobs.push(Job { kind: JOB_PEER, a: Value.int(doc.to_i32()), b: UNDEFINED, c: UNDEFINED, d: UNDEFINED, realm: rt.realm })
 +}
 +
- priv fn run_job(mut rt: Runtime, j: Job) fails { Throw } {
+ priv fn run_job(mut rt: Runtime, j: Job) needs { jsjit.RunGenerated } fails { Throw } {
 +    if j.kind == JOB_PEER { web.run_owed(mut rt, j.a.as_int().to_u32()); return }
      if j.kind == JOB_CALL { let _ = rt.call_open(j.a, UNDEFINED, [])?; return }
      if j.kind == JOB_ASSIMILATE {
          run_executor(mut rt, j.a, j.c, j.b)
 --- a/pkg/engine/js/runtime.blood
 +++ b/pkg/engine/js/runtime.blood
-@@ -289,6 +289,10 @@ pub linear struct Runtime {
+@@ -295,6 +295,10 @@ pub linear struct Runtime {
      /// The next unrestricted safepoint needs a full collection, for example
      /// to reclaim garbage left by earlier callbacks.
      priv full_due: bool = false
@@ -64,32 +64,32 @@
 +    /// How many of the waiting jobs have their turn in the queue of a document that called this one.
 +    pub marked: u64 = 0
      pub debt: u64
-     pub gc_at: u64
-     pub gc_min: u64
+     /// Last full collection's live size floored at gc_min, without growth headroom.
+     priv gc_baseline: u64
 --- a/pkg/engine/js/trade.blood
 +++ b/pkg/engine/js/trade.blood
-@@ -88,6 +88,8 @@ pub fn Runtime.trade(mut a: Runtime, mut b: Runtime) {
+@@ -92,6 +92,8 @@ pub fn Runtime.trade(mut a: Runtime, mut b: Runtime) {
      swap(mut a.gc_stress, mut b.gc_stress)
      swap(mut a.gc_due, mut b.gc_due)
      swap(mut a.full_due, mut b.full_due)
 +    swap(mut a.draining, mut b.draining)
 +    swap(mut a.marked, mut b.marked)
      swap(mut a.debt, mut b.debt)
+     swap(mut a.gc_baseline, mut b.gc_baseline)
      swap(mut a.gc_at, mut b.gc_at)
-     swap(mut a.gc_min, mut b.gc_min)
 --- a/pkg/engine/web/dom_mutate.blood
 +++ b/pkg/engine/web/dom_mutate.blood
-@@ -229,7 +229,7 @@ priv fn clear_detached_modals(mut h: Host) {
+@@ -252,7 +252,7 @@ priv fn clear_detached_modals(mut h: Host) {
      }
  }
  
--priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
-+priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, last: bool = true) {
+-priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = NO_SLOT) needs { jsjit.RunGenerated } {
++priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = NO_SLOT, last: bool = true) needs { jsjit.RunGenerated } {
      if registry_of(rt.host, n) == NO_SLOT && template_content(rt.host, rt.host.doc.root_of(n)) { left_template(mut rt.host, n) }
      let parent = rt.host.doc.at(n).parent
      if parent.is_none() { return }
-@@ -249,7 +249,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
-         transient_watches(mut rt, n, parent)
+@@ -272,7 +272,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 =
+         transient_watches(mut rt, [n], parent)
          if record { record_children(mut rt, parent, [], [n], prev, next) }
      }
 -    rt.host.after_removal()
@@ -97,13 +97,13 @@
      if rt.host.view.base_node.is_some() && !rt.host.doc.is_connected(rt.host.view.base_node) { find_base(mut rt.host) }
      if rt.host.doc.is_element(n, base.atom.SOURCE) { rt.host.sources_changed(parent); queue_images(mut rt) }
      if rt.host.doc.is_element(n, base.atom.IMG) { image_left(mut rt.host, n, parent); queue_images(mut rt) }
-@@ -303,8 +303,10 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
+@@ -326,8 +326,10 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
      while rt.host.doc.at(parent).first.is_some() {
          let c = rt.host.doc.at(parent).first
          out.push(c)
 -        take_out(mut rt, c, false)
 +        // What looks at the whole page after a removal does it once, unless scripts run in between.
-+        take_out(mut rt, c, false, rt.host.dom.custom.active())
++        take_out(mut rt, c, false, NO_SLOT, rt.host.dom.custom.active())
      }
 +    if !out.is_empty() { rt.host.after_removal() }
      out
@@ -111,7 +111,7 @@
  
 --- a/pkg/engine/web/event_dispatch.blood
 +++ b/pkg/engine/web/event_dispatch.blood
-@@ -255,7 +255,8 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
+@@ -257,7 +257,8 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
                  }
              }
              // The browser called, not a script: promises go on before the next listener hears of it.
@@ -123,11 +123,12 @@
          }
 --- /dev/null
 +++ b/pkg/engine/web/frame_batch_tests.blood
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,110 @@
 +/// Work a page saves up in promises, watches on removed nodes, and plain objects.
 +namespace web
 +
 +test "promises of a frame run once, after the script that clicked in it" {
++    provide { jsjit.RunGenerated.Off } {
 +    let p = input_page("<iframe></iframe>")?
 +    defer p.close()
 +    assert p.evaluate("""
@@ -140,9 +141,11 @@
 +    assert p.evaluate("w.runs")? == "1"
 +    assert p.evaluate("for (let i=0;i<5;i++) b.click(); w.runs")? == "1"
 +    assert p.evaluate("w.runs")? == "2"
++    }
 +}
 +
 +test "promises of a frame and of the page that clicked in it take turns" {
++    provide { jsjit.RunGenerated.Off } {
 +    let p = input_page("<iframe></iframe>")?
 +    defer p.close()
 +    assert p.evaluate("""
@@ -156,9 +159,11 @@
 +        order.length
 +        """)? == "0"
 +    assert p.evaluate("order.join()")? == "\"before,frame1,after,more1,frame2,end,more2\""
++    }
 +}
 +
 +test "a frame and its page can settle promises of each other in turn" {
++    provide { jsjit.RunGenerated.Off } {
 +    let p = input_page("<iframe></iframe>")?
 +    defer p.close()
 +    assert p.evaluate("""
@@ -172,9 +177,11 @@
 +        order.length
 +        """)? == "0"
 +    assert p.evaluate("order.join()")? == "\"frame 1,frame 2,last,page a1,page a2,frame 3,page b1,frame 4,page b2,page a3,frame 5,page a4,page b3,page a5,page b4,page b5\""
++    }
 +}
 +
 +test "a removed subtree stays watched until the observers were told" {
++    provide { jsjit.RunGenerated.Off } {
 +    let p = input_page("<ul><li><b>1</b></li><li>2</li></ul>")?
 +    defer p.close()
 +    assert p.evaluate("""
@@ -191,9 +198,11 @@
 +    assert p.evaluate("seen.length")? == "3"
 +    assert p.evaluate("list.append(gone); gone.remove(); o.disconnect(); gone.setAttribute('a','3'); 0")? == "0"
 +    assert p.evaluate("seen.length")? == "3"
++    }
 +}
 +
 +test "replacing a list again and again while it is watched stays quick" {
++    provide { jsjit.RunGenerated.Off } {
 +    let p = input_page("<ul></ul>")?
 +    defer p.close()
 +    assert p.evaluate("""
@@ -203,9 +212,11 @@
 +        0
 +        """)? == "0"
 +    assert p.evaluate("n")? == "100"
++    }
 +}
 +
 +test "plain objects and all others are copied, listed and taken apart alike" {
++    provide { jsjit.RunGenerated.Off } {
 +    let p = input_page("")?
 +    defer p.close()
 +    assert p.evaluate("""
@@ -221,10 +232,11 @@
 +        var {a,...rest}={a:1,b:2,c:3}, {length,[('x')]:none='d',0:first}='str', {k:{l=7}={}}={};
 +        [Object.keys(to),Object.keys(rest),length,none,first,l].join(' ')
 +        """)? == "\"a,c b,c 3 d s 7\""
++    }
 +}
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -459,6 +459,8 @@ pub linear struct Host {
+@@ -493,6 +493,8 @@ pub linear struct Host {
      pub tops: Vec<Top> = []
      /// How many documents there will be when old ones are looked for again.
      pub sweep_at: u32 = 32
@@ -235,7 +247,7 @@
      /// By browsing context: how its document came, and what the next one is to have as its state.
 --- a/pkg/engine/web/host_lend.blood
 +++ b/pkg/engine/web/host_lend.blood
-@@ -26,6 +26,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
+@@ -27,6 +27,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
      std.mem.swap(mut a.parked, mut b.parked)
      std.mem.swap(mut a.tops, mut b.tops)
      std.mem.swap(mut a.sweep_at, mut b.sweep_at)
@@ -245,7 +257,7 @@
      std.mem.swap(mut a.carry, mut b.carry)
 --- a/pkg/engine/web/html_heap.blood
 +++ b/pkg/engine/web/html_heap.blood
-@@ -148,11 +148,31 @@ priv fn peer_enter(mut rt: js.Runtime, target: u32) -> ReturnTo fails { js.Throw
+@@ -155,12 +155,32 @@ priv fn peer_enter(mut rt: js.Runtime, target: u32) -> ReturnTo needs { jsjit.Ru
  priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
      ask_frame(mut rt)
      rt.no_gc -= 1
@@ -262,12 +274,13 @@
 +    }
      rt.depth = back.depth
      peer_switch(mut rt, back.doc, back.pos)
+     rt.host.nav_from = back.nav_from
      rt.host.html_api.bridge.depth -= 1
 +    for _ in 0..owes { rt.enqueue_peer(from) }
 +}
 +
 +/// Run the next promise that waits in document `doc`, unless its own task got to it.
-+pub fn run_owed(mut rt: js.Runtime, doc: u32) {
++pub fn run_owed(mut rt: js.Runtime, doc: u32) needs { jsjit.RunGenerated } {
 +    if doc == rt.host.at || !rt.host.scheduler.owed.contains(doc) { return }
 +    let back = peer_enter(mut rt, doc) catch { js.Throw { .. } => { return } }
 +    if rt.marked != 0 {
@@ -281,7 +294,7 @@
  /// Make `event` the `window.event` of the page that `listener` comes from. Returns its document, and what it was there.
 --- a/pkg/engine/web/loader_scripts.blood
 +++ b/pkg/engine/web/loader_scripts.blood
-@@ -234,7 +234,7 @@ priv fn script_tasks(mut p: Page) -> bool {
+@@ -240,7 +240,7 @@ priv fn script_tasks(mut p: Page) -> bool needs { jsjit.RunGenerated } {
      // Yield to the page deadline even when sweeping keeps the live count low.
      let stop = p.host.documents().saturating_add(MAX_FRAME_DEPTH)
      while doc < p.host.documents() && doc < stop {
@@ -299,8 +312,8 @@
 +    h.scheduler.owed.retain { d => d != doc }
  }
  
- /// Drain a promise checkpoint and, only for opt-in timings, attribute its inclusive
-@@ -158,7 +159,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
+ /// One that throws is reported and doesn't keep those behind it from their turn. Only being stopped ends them all.
+@@ -174,7 +175,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool needs { jsjit.RunG
      if source_ix != NO_SLOT { rt.host.view.scripts.current = previous }
      if capped && rt.terminated && !rt.out_of_memory && now() >= budget {
          rt.jobs.clear()
@@ -309,7 +322,7 @@
          rt.set_deadline(rt.host.deadline)
          stop_guest(mut rt.host)
          return true
-@@ -167,16 +168,16 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
+@@ -183,16 +184,16 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool needs { jsjit.RunG
      if over && (rt.host.tools.on || rt.host.tools.live) && now() < rt.host.deadline {
          // Nobody waits for this page to be finished: a client is connected and goes on using it. Only the work that took
          // too long is over, like after any other error.
@@ -341,8 +354,8 @@
  /// Time is up while the document was still being read, usually because its first scripts took so long. Take in what the
 --- a/pkg/engine/web/page_tasks.blood
 +++ b/pkg/engine/web/page_tasks.blood
-@@ -57,6 +57,8 @@ priv struct Alarm {
- pub struct Scheduler {
+@@ -63,6 +63,8 @@ pub struct Scheduler {
+     pub client_callback: bool = false
      priv alarms: Vec<Alarm> = []
      priv micro: Vec<(u32, u32)> = []
 +    /// Documents whose promises wait in `micro`, each once.
@@ -350,7 +363,7 @@
      priv next: u32 = 0
      priv epoch: u64 = 0
      /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
-@@ -289,11 +291,21 @@ priv fn checkpoint(mut p: Page) {
+@@ -318,11 +320,21 @@ priv fn checkpoint(mut p: Page) needs { jsjit.RunGenerated } {
      while i < p.host.scheduler.micro.len() {
          if i >= 100_000 || now() >= p.host.deadline {
              p.host.note("microtask limit")
@@ -375,7 +388,7 @@
      }
 --- a/pkg/engine/web/win_popup.blood
 +++ b/pkg/engine/web/win_popup.blood
-@@ -461,6 +461,21 @@ pub fn Window_resize_by(mut rt: js.Runtime, dx: i32, dy: i32) {
+@@ -604,6 +604,21 @@ pub fn Window_resize_by(mut rt: js.Runtime, dx: i32, dy: i32) needs { jsjit.RunG
  /// How many retired documents keep everything, for scripts that still hold something of theirs.
  priv const KEEP_RETIRED: u64 = 8
  
@@ -397,7 +410,7 @@
  /// Whether there are too many documents for another.
  pub fn Host.crowded(h: Host) -> bool {
      if h.documents() <= MAX_FRAMES { return false }
-@@ -486,7 +501,8 @@ priv fn sweep_documents(mut p: Page) {
+@@ -629,7 +644,8 @@ priv fn sweep_documents(mut p: Page) needs { jsjit.RunGenerated } {
              retired.push(d)
          }
      }

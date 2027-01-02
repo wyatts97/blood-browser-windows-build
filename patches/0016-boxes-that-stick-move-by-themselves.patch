@@ -1,6 +1,6 @@
 --- a/pkg/layout/tree.blood
 +++ b/pkg/layout/tree.blood
-@@ -230,6 +230,31 @@ pub fn Tree.scroll_to(mut t:Tree,b:u32,x:f32,y:f32) {
+@@ -240,6 +240,31 @@ pub fn Tree.scroll_to(mut t:Tree,b:u32,x:f32,y:f32) {
      t.repin(base.Point { x:0.0, y:0.0 })
  }
  
@@ -34,7 +34,7 @@
  pub fn Tree.repin(mut t:Tree, viewport:base.Point) {
 --- a/pkg/paint/reel.blood
 +++ b/pkg/paint/reel.blood
-@@ -64,6 +64,9 @@ pub struct Reel {
+@@ -66,6 +66,9 @@ pub struct Reel {
      priv mixes: bool = false
      /// It doesn't move when the page scrolls: its rows are those of the window.
      pub fixed: bool = false
@@ -44,7 +44,7 @@
      /// All pictures in it, and the size in pixels each is needed in.
      pub uses: Vec<Use> = []
      /// Pictures that weren't in an earlier recording.
-@@ -75,6 +78,15 @@ pub struct Reel {
+@@ -78,6 +81,15 @@ pub struct Reel {
      priv open: Vec<u32> = []
  }
  
@@ -60,7 +60,7 @@
  pub fn Reel.new() -> Reel {
      Reel { now: Held { m: base.IDENTITY, y0: 0.0 - FAR_ROW, y1: FAR_ROW, x0: 0.0 - FAR_ROW, x1: FAR_ROW, shape: 0 } }
  }
-@@ -654,23 +666,30 @@ pub struct Film {
+@@ -665,23 +677,30 @@ pub struct Film {
      pub salt: u64 = 0
  }
  
@@ -100,7 +100,7 @@
      }
      out
  }
-@@ -703,7 +722,7 @@ pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.
+@@ -714,7 +733,7 @@ pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.
      let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
      let scene = take_scene(mut cache, key, tree, doc, styles)
      let v = View { tree, doc, css: styles, images, scene, scale, shown }
@@ -109,7 +109,7 @@
      let p = Painter {
          c: Device { canvas: raster.Canvas.new(1, 1), film: true, reel: move start }
          cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
-@@ -733,17 +752,23 @@ pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.
+@@ -744,17 +763,23 @@ pub fn film(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.
  
  /// Paint item `ix`, which stays in the window, in a recording of its own.
  priv fn paint_pinned(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_box: u32) {

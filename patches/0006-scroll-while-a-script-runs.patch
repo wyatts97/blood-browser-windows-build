@@ -1,6 +1,6 @@
 --- a/pkg/engine/js/call.blood
 +++ b/pkg/engine/js/call.blood
-@@ -211,6 +211,7 @@ pub fn Runtime.poll(mut rt: Runtime, force_clock: bool = false) fails { Throw }
+@@ -246,6 +246,7 @@ pub fn Runtime.poll(mut rt: Runtime, force_clock: bool = false) needs { jsjit.Ru
          rt.weighed = made
          weigh(mut rt)?
      }

@@ -1,6 +1,6 @@
 --- a/pkg/engine/web/event_activation.blood
 +++ b/pkg/engine/web/event_activation.blood
-@@ -124,7 +124,7 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
+@@ -129,7 +129,7 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
                      let name = base.own(ha(rt.host.doc, n, "download"))
                      if !(navigate_turn(mut rt, NavAsk { url: url.clone(), source: n, user: trusted, download: .Some(move name) }) ?? false) { return }
                  }
@@ -24,7 +24,7 @@
      pub jar: Option<Vec<net.Cookie>> = .None
 --- a/pkg/engine/web/loader_events.blood
 +++ b/pkg/engine/web/loader_events.blood
-@@ -27,6 +27,11 @@ pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+@@ -28,6 +28,11 @@ pub fn Host.on_event(mut h: Host, move ev: net.Event) {
      if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
      let id = event_id(ev)
      if ev is .Head | .Failed { h.tools.cookie_turns += 1 }
@@ -36,9 +36,9 @@
      if id == net.WIRE.raw {
          if ev is .CookieList { cookies, .. } { h.tools.jar = .Some(cookies.clone()); return }
          if move ev is .WsMessage { bytes, .. } { h.tools.wire.push(move bytes) }
-@@ -160,6 +165,15 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
-         refuse_frame(mut h, id, head.url, "Failed to load '${head.url}' as a plugin: the server answered ${head.status.to_u32()}.")
-         return
+@@ -149,6 +154,15 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
+         h.io.tap.mark_file(id, h.at)
+         let _ = finish_load(mut h, id)
      }
 +    if h.tools.live && a_file(h, head, kind) {
 +        // The bytes go to the window as they come, and there is no page.
@@ -52,7 +52,7 @@
      csp_document(mut h, head)
      key_cluster(mut h, head)
      if h.at == 0 { h.clock.mark("first byte") }
-@@ -197,6 +211,13 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
+@@ -185,6 +199,13 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
      take_type(mut h, kind, charset)
  }
  
@@ -68,53 +68,9 @@
      let out = base.own(url)
 --- a/pkg/engine/web/loader_fonts.blood
 +++ b/pkg/engine/web/loader_fonts.blood
-@@ -17,7 +17,8 @@ const FONT_WAIT_NS: u64 = 5_000_000_000
- priv const FONT_HEAD: u64 = 1_048_576
- priv const FONT_TAIL: u64 = 524_288
- @derive(Copy)
--pub struct FontRead { pub ix: u32, pub sampled: bool }
-+/// `listing` is a read that only finds out what a file offers.
-+pub struct FontRead { pub ix: u32, pub sampled: bool, pub listing: bool = false }
- 
- /// At most one reusable system index per worker. ListFonts must verify
- /// *all* source files again before even one entry can be used.
-@@ -161,7 +162,7 @@ pub fn Host.fonts_listed(mut h: Host, move files: Vec<net.FontFile>, move watch:
-     for i in 0..h.font.files.len() {
-         if !h.db.has_file(h.font.files[i].path) {
-             let sample = h.font.files[i].size > FONT_HEAD + FONT_TAIL
--            read_font_file(mut h, i.to_u32(), sample)
-+            read_font_file(mut h, i.to_u32(), sample, true)
-         }
-     }
-     if h.font.reading == 0 { finish_font_scan(mut h) }
-@@ -187,9 +188,9 @@ priv fn is_font_path(path: str) -> bool {
-     p.ends_with(".ttf") || p.ends_with(".otf") || p.ends_with(".ttc") || p.ends_with(".otc") || p.ends_with(".dfont")
- }
- 
--priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false) {
-+priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false, listing: bool = false) {
-     let id = h.io.local_id()
--    h.loads.insert(id.raw, Pending { doc: 0, what: .FontFile(FontRead { ix, sampled }) })
-+    h.loads.insert(id.raw, Pending { doc: 0, what: .FontFile(FontRead { ix, sampled, listing }) })
-     h.font.reading += 1
-     let sample: Option<net.FileSample> = if sampled {
-         .Some(net.FileSample { size: h.font.files[ix].size, head: FONT_HEAD, tail: FONT_TAIL })
-@@ -201,16 +202,21 @@ pub fn Host.font_file_arrived(mut h: Host, read: FontRead, move bytes: Option<Ve
-     if h.font.reading > 0 { h.font.reading -= 1 }
-     let ix = read.ix
-     let data = (move bytes).unwrap_or([])
--    if read.sampled || h.font.phase is .Indexing {
-+    // Also when nobody waits for the list any more: kept whole, all fonts together take 200 MB.
-+    if read.listing || h.font.phase is .Indexing {
-         let head = if read.sampled { FONT_HEAD } else { 0 }
-         h.db.index_file(h.font.files[ix].path, h.font.files[ix].size, h.font.files[ix].mtime, data, head)
-         if !h.db.has_file(h.font.files[ix].path) {
-             // A table fell in the gap or the file changed since listing.
-             // Retry once with the full file before giving up on this path.
--            if read.sampled { read_font_file(mut h, ix) }
-+            if read.sampled { read_font_file(mut h, ix, false, true) }
-             else { h.font.watch.clear() }
-         }
+@@ -211,6 +211,10 @@ pub fn Host.font_file_arrived(mut h: Host, read: FontRead, move bytes: Option<Ve
+         h.db.index_file(h.font.files[ix].path, h.font.files[ix].size, h.font.files[ix].mtime, data)
+         if !h.db.has_file(h.font.files[ix].path) { h.font.watch.clear() }
          if h.font.reading == 0 && h.font.phase is .Indexing { save_fonts(mut h) }
 +        else if h.font.reading == 0 {
 +            // Too late for this page, but the next one needn't do it again.
@@ -134,10 +90,10 @@
  /// These travel together, even when the target is another document or a
  /// navigate listener runs before the request. Never read the target's URL
  /// as the source of a policy supplied by another window.
-@@ -25,7 +27,9 @@ priv fn pending_navigation(mut p: Page) -> bool {
-     if ix < p.runtimes.len_linear() { target = std.mem.take(mut p.runtimes[ix].host.events.navigation) }
-     let form = if p.host.html_api.nav_doc == p.host.at { std.mem.take(mut p.host.html_api.navigation) } else { Option<net.Request>.None }
-     if form is .Some(req) { target = .Some((req.url.clone(), NavigationSource { doc: p.host.at, url: req.referrer.clone(), policy: req.referer_policy.clone() })) }
+@@ -55,7 +57,9 @@ priv fn pending_navigation(mut p: Page) -> bool needs { jsjit.RunGenerated } {
+             target = .Some((req.url.clone(), NavigationSource { doc: p.host.view.initiator, url: req.referrer.clone(), policy: req.referer_policy.clone() }))
+         }
+     }
 -    if target.is_none() && p.host.view.phase is .Complete {
 +    // In a window, Back also leaves a page that failed or still loads.
 +    let leaves = p.host.tools.live && p.host.view.arrival is .Traverse
@@ -165,7 +121,7 @@
  pub fn Io.refuse(io: Io, id: net.ReqId, kind: net.ErrorKind, why: str) {
      io.emit(.Failed { id, kind, message: net.own(why) })
  }
-@@ -392,11 +403,12 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
+@@ -418,11 +429,12 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
          if cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) { io.job_fail(j, .Cors, why); return false }
      }
      io.jobs[ji].keep = []
@@ -179,8 +135,8 @@
 +        if move Decoding.from_header(header_all(headers, "content-encoding"), body_limit(io, ji)) is .Some(d) { io.jobs[ji].decoding.push(move d) }
      }
      io.jobs[ji].status = status
-     io.jobs[ji].phase = .Body
-@@ -467,7 +479,8 @@ pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys
+     if io.jobs[ji].req.dest is .Document | .Frame {
+@@ -497,7 +509,8 @@ pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys
      if io.jobs[ji].hollow { return }
      io.jobs[ji].encoded = io.jobs[ji].encoded.saturating_add(bytes.len())
      if io.jobs[ji].decoding.is_empty() {
@@ -190,7 +146,7 @@
          io.jobs[ji].total += bytes.len()
          io.cache_body(ji, bytes)
          if io.jobs[ji].req.stream {
-@@ -489,7 +502,7 @@ priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { st
+@@ -519,7 +532,7 @@ priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { st
      if out.is_empty() { return true }
      let ji = j.to_u64()
      io.jobs[ji].total += out.len()
@@ -201,10 +157,10 @@
      else if io.jobs[ji].body.is_empty() { io.jobs[ji].body = move out }
 --- a/pkg/netio/io.blood
 +++ b/pkg/netio/io.blood
-@@ -50,6 +50,8 @@ priv struct Job {
-     issuer: bool = false
+@@ -51,6 +51,8 @@ priv struct Job {
      /// Opaque response blocking applies, but the page asked with `fetch`: it gets the answer without its body.
      hollow: bool = false
+     attachment: bool = false
 +    /// The largest body it takes, 0 for `Config.max_body`. See `body_limit`.
 +    most: u64 = 0
      status: u16 = 0

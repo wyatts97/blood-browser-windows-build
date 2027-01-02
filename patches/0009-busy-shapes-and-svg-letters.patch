@@ -1,6 +1,6 @@
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -343,6 +343,10 @@ pub struct View {
+@@ -367,6 +367,10 @@ pub struct View {
      priv swarms: Map<Kin, Swarm> = Map.new()
      pub selected_range: Option<AbstractRange> = .None
      pub style_images_at: u64 = 0
@@ -13,7 +13,7 @@
      pub sections_all: bool = false
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -359,7 +359,12 @@ pub fn Host.start_late_loads(mut h: Host) -> bool {
+@@ -389,7 +389,12 @@ pub fn Host.start_late_loads(mut h: Host) -> bool {
          h.layout_for("resources")
          h.size_frames()
          if lazy_images(mut h) { any = true }
@@ -29,7 +29,7 @@
      }
 --- a/pkg/fonts/db.blood
 +++ b/pkg/fonts/db.blood
-@@ -63,10 +63,26 @@ pub struct FontDb {
+@@ -71,10 +71,26 @@ pub struct FontDb {
      priv buf: Buf
      /// Goes up when the fonts change, so callers can drop what they cached.
      pub version: u64
@@ -58,13 +58,14 @@
  
 --- a/pkg/paint/want.blood
 +++ b/pkg/paint/want.blood
-@@ -17,13 +17,26 @@ pub fn want_svg_fonts(d: dom.Document, st: css.Styles, mut db: fonts.FontDb) {
+@@ -17,13 +17,27 @@ pub fn want_svg_fonts(d: dom.Document, st: css.Styles, mut db: fonts.FontDb, pri
              let parent = d.nodes[at.ix].parent
              if text && parent.is_some() && parent.ix < st.of_node.len() && st.of_node[parent.ix] < st.pool.len() {
                  let ts: view css.TextStyle = st.texts[st.pool[st.of_node[parent.ix]].text]
--                want_label(mut db, ts, d.text_content(at))
+-                want_label(mut db, ts, d.text_content(at), if printing { SVG_LETTERS.to_u32() } else { WANT_LETTERS })
 +                let text = d.text_content(at)
-+                if db.first_ask(label_key(ts, text)) { want_label(mut db, ts, text) }
++                let limit = if printing { SVG_LETTERS.to_u32() } else { WANT_LETTERS }
++                if db.first_ask(stir(label_key(ts, text), limit.to_u64())) { want_label(mut db, ts, text, limit) }
              }
              at = d.next_in(at, svg)
          }
@@ -83,7 +84,7 @@
 +    k
 +}
 +
- priv fn want_label(mut db: fonts.FontDb, ts: css.TextStyle, text: str) {
+ priv fn want_label(mut db: fonts.FontDb, ts: css.TextStyle, text: str, limit: u32) {
      let q = fonts.Query { families: ts.families.clone(), weight: ts.weight, slant: ts.slant, stretch: ts.stretch }
      let last = fonts.NO_FACE
 --- /dev/null

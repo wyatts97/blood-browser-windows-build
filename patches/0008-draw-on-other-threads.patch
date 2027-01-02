@@ -3,7 +3,7 @@
 @@ -6,6 +6,10 @@ pub struct CanvasBook {
      priv placeholders: Map<u64, Handle> = Map.new()
      priv nodes: Map<u64, Ref> = Map.new()
-     priv pictures: Map<u64, u32> = Map.new()
+     priv pictures: base.WideIndex = base.WideIndex {}
 +    /// What `edits` was, plus one, when the picture was made.
 +    priv shown: Map<u64, u32> = Map.new()
 +    /// How many pictures were made.
@@ -57,7 +57,7 @@
              p.host.canvases.pictures.insert(k,at)
 --- a/pkg/engine/web/canvas_images.blood
 +++ b/pkg/engine/web/canvas_images.blood
-@@ -98,6 +98,7 @@ pub fn CanvasPattern_set_transform(mut rt: js.Runtime, this: Handle, init: DOMMa
+@@ -104,6 +104,7 @@ pub fn CanvasPattern_set_transform(mut rt: js.Runtime, this: Handle, init: DOMMa
  }
  
  priv fn cv_pattern(mut c: Drawing, pat: CanvasPattern, path: raster.Path, rule: raster.FillRule, stroke: bool, strikes: Option<view CvStrikes>) {
@@ -65,7 +65,7 @@
      let q = cv_sample(c.state)
      let alpha = c.state.alpha.to_f32()
      let n = cv_passes(c.state)
-@@ -168,6 +169,7 @@ pub fn ImageBitmapRenderingContext_transfer_from_image_bitmap(mut rt: js.Runtime
+@@ -174,6 +175,7 @@ pub fn ImageBitmapRenderingContext_transfer_from_image_bitmap(mut rt: js.Runtime
      let b = std.mem.replace(mut rt.host.slots.image_bitmap.at[bitmap.ix], ImageBitmap {})
      rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.settings.color_space = b.space
      rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.tainted = b.tainted
@@ -73,68 +73,8 @@
      rt.host.slots.image_bitmap_rendering_context.at[this.ix].ctx.surface = raster.Canvas.over(move b.bm)
  }
  
---- a/pkg/engine/web/dom_custom.blood
-+++ b/pkg/engine/web/dom_custom.blood
-@@ -54,7 +54,7 @@ pub struct CustomState {
-     priv waiting: Map<u64, js.Value> = Map.new()
-     /// Nodes below this index have been looked at after parsing.
-     priv seen: u32 = 0
--    priv defining: Set<u32> = Set.new()
-+    priv defining: Map<u32, u32> = Map.new()
-     priv registries: Vec<js.Value> = []
-     priv constructing: Vec<u32> = []
- }
-@@ -103,7 +103,7 @@ pub fn CustomElementRegistry_define(mut rt: js.Runtime, this: Ref, name: str, ct
-         local = rt.host.doc.atoms.intern(tag)
-     }
-     if rt.host.dom.custom.defining.contains(this.ix) { fail dom_error(mut rt, "NotSupportedError", "An element is being defined already") }
--    let _ = rt.host.dom.custom.defining.insert(this.ix)
-+    rt.host.dom.custom.defining.insert(this.ix, 0)
-     let made = try read_definition(mut rt, a, local, ctor)
-     let _ = rt.host.dom.custom.defining.remove(this.ix)
-     let d = made?
-@@ -598,7 +598,7 @@ pub fn HTMLElement_attach_internals(mut rt: js.Runtime, this: base.NodeId) -> Ha
-     if rt.host.dom.has_internals.contains(this.ix) { bad = .Some("internals were attached already") }
-     if rt.host.dom.custom.of_node.lookup(this.ix).is_none() { bad = .Some("the element is not custom") }
-     if bad is .Some(why) { fail dom_error(mut rt, "NotSupportedError", "attachInternals: $why") }
--    rt.host.dom.has_internals.insert(this.ix)
-+    rt.host.dom.has_internals.insert(this.ix, 0)
-     add_element_internals(mut rt, ElementInternals { on: this })
- }
- 
---- a/pkg/engine/web/dom_state.blood
-+++ b/pkg/engine/web/dom_state.blood
-@@ -44,7 +44,7 @@ pub struct DomState {
-     priv manual_slot: Map<u32, base.NodeId> = Map.new()
-     /// Form-associated custom elements, and elements with internals.
-     priv form_customs: Vec<FormCustom> = []
--    priv has_internals: Set<u32> = Set.new()
-+    priv has_internals: Map<u32, u32> = Map.new()
- }
- 
- // Exceptions
---- a/pkg/engine/web/event_scripts.blood
-+++ b/pkg/engine/web/event_scripts.blood
-@@ -18,7 +18,7 @@ priv fn mute_errors(h: Host, index: u32) -> bool {
- priv fn eval_classic_script(mut rt: js.Runtime, source: str, url: str, index: u32) fails { js.Throw } {
-     let unit = rt.units.len().to_u32()
-     let muted = mute_errors(rt.host, index)
--    if muted { let _ = rt.host.events.muted.insert(unit) }
-+    if muted { rt.host.events.muted.insert(unit, true) }
-     defer {
-         if muted && unit == rt.units.len() { let _ = rt.host.events.muted.remove(unit) }
-     }
 --- a/pkg/engine/web/event_target.blood
 +++ b/pkg/engine/web/event_target.blood
-@@ -6,7 +6,7 @@ pub struct Events {
-     priv forwarded: Map<u32, base.NodeId> = Map.new()
-     priv details: Map<u32, bool> = Map.new()
-     priv rejections: Vec<js.Root> = []
--    priv muted: Set<u32> = Set.new()
-+    priv muted: Map<u32, bool> = Map.new()
-     priv reporting: bool = false
-     priv submitting: bool = false
-     priv input: InputState = InputState {}
 @@ -120,6 +120,12 @@ pub fn EventTarget_add_event_listener(mut rt: js.Runtime, this: Ref, name: str,
      } else { l.capture = rt.truthy(options) }
      if callback.is_nullish() { return }
@@ -482,7 +422,7 @@
  }
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -157,6 +157,11 @@ pub struct View {
+@@ -159,6 +159,11 @@ pub struct View {
      pub phase: Phase = .Empty
      /// The viewport of a phone: geom_phone.blood.
      pub phone: Option<Phone> = .None
@@ -494,7 +434,7 @@
      pub phone_dirty: bool = true
      pub scripts: Scripts = Scripts {}
      /// The debugger of this document's target needs script source records.
-@@ -427,6 +432,8 @@ pub fn ImageSlot.name(s: ImageSlot) -> view str { if s.key.is_empty() { s.url }
+@@ -459,6 +464,8 @@ pub fn ImageSlot.name(s: ImageSlot) -> view str { if s.key.is_empty() { s.url }
  
  priv struct Parked { doc: dom.Document, view: View }
  
@@ -505,7 +445,7 @@
      pub observation: u32 = 0
 --- a/pkg/engine/web/html_heap.blood
 +++ b/pkg/engine/web/html_heap.blood
-@@ -154,7 +154,7 @@ priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
+@@ -161,7 +161,7 @@ priv fn peer_leave(mut rt: js.Runtime, back: ReturnTo) {
      let owes = if rt.draining { 0u64 } else { (rt.jobs.len() - rt.next_job).saturating_sub(rt.marked) }
      rt.marked += owes
      if owes != 0 && !rt.host.scheduler.owed.contains(from) {
@@ -514,7 +454,7 @@
          rt.host.schedule(.Microtask, NO_SLOT, 0, false)
      }
      rt.depth = back.depth
-@@ -171,7 +171,7 @@ pub fn run_owed(mut rt: js.Runtime, doc: u32) {
+@@ -179,7 +179,7 @@ pub fn run_owed(mut rt: js.Runtime, doc: u32) needs { jsjit.RunGenerated } {
          rt.marked -= 1
          rt.run_jobs(1) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
      }
@@ -534,7 +474,7 @@
      pub bypass_service: bool = false
      /// Documents from now on have no Content Security Policy.
      pub no_policies: bool = false
-@@ -226,10 +228,18 @@ priv fn drop_sink(move out: Option<ToolSink>) {
+@@ -272,10 +274,18 @@ priv fn drop_sink(move out: Option<ToolSink>) {
  }
  
  pub fn Tools.close(move t: Tools) {
@@ -556,7 +496,7 @@
  pub struct Heap { pub ix: u32, pub doc: u32, priv back: u32, priv realm: u32 }
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -596,6 +596,11 @@ pub fn Host.paint(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster.
+@@ -631,6 +631,11 @@ pub fn Host.paint(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster.
  pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
      tree_in_order(mut h)
      paint_frames(mut h, clip)
@@ -567,8 +507,8 @@
 +priv fn map_pictures(mut h: Host) {
      h.paint_cache.scene_for(h.at, h.view.style_pass)
      h.clock.start()
-     h.pictures.by_node.clear()
-@@ -673,13 +678,7 @@ priv fn paint_frames(mut h: Host, clip: base.Rect) {
+     h.pictures.prefer_upgraded = mixed_client(h).starts_with("https:")
+@@ -726,13 +731,7 @@ priv fn paint_frames(mut h: Host, clip: base.Rect) {
          }
          let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, base.TRANSPARENT) }
          h.enter(me)
@@ -583,7 +523,7 @@
      }
  }
  
-@@ -747,7 +746,7 @@ priv fn paint_bands(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raste
+@@ -800,7 +799,7 @@ priv fn paint_bands(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raste
  
  pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
      if !h.load_missing_fonts() { return false }
@@ -592,7 +532,7 @@
      true
  }
  
-@@ -846,6 +845,7 @@ pub fn Page.present(mut p: Page) -> bool {
+@@ -899,6 +898,7 @@ pub fn Page.present(mut p: Page) -> bool needs { jsjit.RunGenerated } {
          for x in before { if p.host.parked[x.0].view.size != x.1 && p.host.parked[x.0].view.phase is .Complete { resized.push(x.0) } }
      }
      p.host.enter(back)
@@ -610,10 +550,10 @@
 +    let _ = h.scheduler.owed.remove(doc)
  }
  
- /// Drain a promise checkpoint and, only for opt-in timings, attribute its inclusive
+ /// One that throws is reported and doesn't keep those behind it from their turn. Only being stopped ends them all.
 --- a/pkg/engine/web/page_tasks.blood
 +++ b/pkg/engine/web/page_tasks.blood
-@@ -58,7 +58,7 @@ pub struct Scheduler {
+@@ -64,7 +64,7 @@ pub struct Scheduler {
      priv alarms: Vec<Alarm> = []
      priv micro: Vec<(u32, u32)> = []
      /// Documents whose promises wait in `micro`, each once.
@@ -622,7 +562,7 @@
      priv next: u32 = 0
      priv epoch: u64 = 0
      /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
-@@ -292,10 +292,11 @@ priv fn checkpoint(mut p: Page) {
+@@ -321,10 +321,11 @@ priv fn checkpoint(mut p: Page) needs { jsjit.RunGenerated } {
          if i >= 100_000 || now() >= p.host.deadline {
              p.host.note("microtask limit")
              // The promises of other documents aren't lost: they get a task of their own.
@@ -636,7 +576,7 @@
              break
          }
          let m = p.host.scheduler.micro[i]
-@@ -303,7 +304,7 @@ priv fn checkpoint(mut p: Page) {
+@@ -332,7 +333,7 @@ priv fn checkpoint(mut p: Page) needs { jsjit.RunGenerated } {
          // Without a callback it's a task that does nothing itself: the promises of its document run at its end.
          if m.1 == NO_SLOT {
              if !p.host.scheduler.owed.contains(m.0) { i += 1; continue }
@@ -742,7 +682,7 @@
  }
  
  pub fn display_list(tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images, clip: base.Rect) -> Vec<Draw> {
-@@ -93,31 +96,40 @@ pub fn print_part(tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut
+@@ -106,31 +109,40 @@ pub fn print_part(ps: PrintScene, tree: layout.Tree, doc: dom.Document, styles:
  }
  
  pub fn Device.save(mut c: Device) {
@@ -783,7 +723,7 @@
      if !c.record { c.canvas.stroke_fixed(p,st,s,blend,host); return }
      if invert(host) is .Some(out) && invert(m) is .Some(back) {
          let o = raster.outline(p.transformed(out.mul(m)),st,scale_of(host))
-@@ -125,12 +137,15 @@ pub fn Device.stroke_fixed(mut c: Device, p: raster.Path, st: raster.Stroke, s:
+@@ -138,12 +150,15 @@ pub fn Device.stroke_fixed(mut c: Device, p: raster.Path, st: raster.Stroke, s:
      }
  }
  pub fn Device.shadow(mut c: Device, p: raster.Path, sigma: f32, color: base.Color) {
@@ -801,7 +741,7 @@
  
 --- a/pkg/paint/images.blood
 +++ b/pkg/paint/images.blood
-@@ -38,6 +38,8 @@ pub struct Images {
+@@ -42,6 +42,8 @@ pub struct Images {
      /// string is a real edit, not permission to fall back to the markup.
      pub editors: Map<u32,str> = Map.new()
      pub items: Vec<Picture>
@@ -810,7 +750,7 @@
  }
  
  @derive(Copy)
-@@ -343,3 +345,12 @@ priv fn tiff_int(t: [u8], at: u64, len: u64, little: bool) -> u64 {
+@@ -384,3 +386,12 @@ priv fn tiff_int(t: [u8], at: u64, len: u64, little: bool) -> u64 {
      }
      v
  }
@@ -1808,7 +1748,7 @@
      p.depth += 1
      let b = v.scene.items[ix].box
      if v.scene.items[ix].changes_canvas {
-@@ -640,14 +672,14 @@ pub fn color_filter(f: css.Filter) -> [f32; 20] {
+@@ -661,14 +693,14 @@ pub fn color_filter(f: css.Filter) -> [f32; 20] {
  /// Sample the already-painted backdrop, not the contents of the new group.
  /// Reflect the input at the border and round only the output clip.
  priv fn backdrop(mut p: Painter,v: View,s: css.ComputedStyle,r: base.Rect) {
