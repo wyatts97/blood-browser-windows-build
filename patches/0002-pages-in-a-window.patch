@@ -26,7 +26,7 @@
      }
 --- a/pkg/engine/web/page.blood
 +++ b/pkg/engine/web/page.blood
-@@ -175,6 +175,12 @@ priv fn pump_one(mut p: Page, until: u64) -> bool {
+@@ -176,6 +176,12 @@ priv fn pump_one(mut p: Page, until: u64) -> bool {
  pub fn Page.goto(mut p: Page, url: str) -> Loaded fails { LoadError } { p.goto_timed(url, 30_000)? }
  
  pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails { LoadError } {
@@ -39,7 +39,7 @@
      let until = deadline_in(timeout_ms)
      p.host.deadline = until
      let target = absolute(url)?
-@@ -182,7 +188,15 @@ pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails {
+@@ -183,7 +189,15 @@ pub fn Page.goto_timed(mut p: Page, url: str, timeout_ms: u64) -> Loaded fails {
      p.host.view.arrival = .Auto
      if p.host.view.phase is .Empty { journal_begin(mut p.host, p.host.at, target, .None) } else { restart_window(mut p, target) }
      p.host.navigate(target, "")

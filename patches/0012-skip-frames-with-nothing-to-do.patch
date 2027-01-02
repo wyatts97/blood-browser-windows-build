@@ -11,7 +11,7 @@
      rt.host.tools.glass.on = noted
 --- a/pkg/engine/web/loader_scripts.blood
 +++ b/pkg/engine/web/loader_scripts.blood
-@@ -216,6 +216,22 @@ priv fn run_script(mut p: Page, ix: u32) {
+@@ -220,6 +220,22 @@ priv fn run_script(mut p: Page, ix: u32) {
      if p.host.view.scripts.opens == opens { load_ended(mut p.host) }
  }
  
@@ -34,7 +34,7 @@
  /// Parser blockers and deferred scripts wait for styles; async scripts do not.
  priv fn script_tasks(mut p: Page) -> bool {
      if p.host.unsettled { p.host.bound.clear() }
-@@ -231,6 +247,7 @@ priv fn script_tasks(mut p: Page) -> bool {
+@@ -235,6 +251,7 @@ priv fn script_tasks(mut p: Page) -> bool {
      let stop = p.host.documents().saturating_add(MAX_FRAME_DEPTH)
      while doc < p.host.documents() && doc < stop {
          if sweep_due(mut p.host) { sweep_documents(mut p) }

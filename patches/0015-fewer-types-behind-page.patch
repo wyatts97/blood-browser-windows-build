@@ -102,7 +102,7 @@
  }
 --- a/pkg/engine/web/event_activation.blood
 +++ b/pkg/engine/web/event_activation.blood
-@@ -232,11 +232,11 @@ priv fn notify_details(mut rt: js.Runtime, ix: u32) {
+@@ -239,11 +239,11 @@ priv fn notify_details(mut rt: js.Runtime, ix: u32) {
      let node = base.NodeId { ix }
      // Fragment parsing can put the node in a template after queuing its task.
      if in_template(rt.host, node) {
@@ -118,7 +118,7 @@
          old_state: if was_open { "open" } else { "closed" }, new_state: if open { "open" } else { "closed" }
 --- a/pkg/engine/web/host_lend.blood
 +++ b/pkg/engine/web/host_lend.blood
-@@ -25,6 +25,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
+@@ -27,6 +27,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
      std.mem.swap(mut a.tops, mut b.tops)
      std.mem.swap(mut a.sweep_at, mut b.sweep_at)
      std.mem.swap(mut a.swept, mut b.swept)
@@ -139,7 +139,7 @@
              queue_autofocus(mut h, at)
 --- a/pkg/engine/web/loader_scripts.blood
 +++ b/pkg/engine/web/loader_scripts.blood
-@@ -46,7 +46,8 @@ pub struct Scripts {
+@@ -48,7 +48,8 @@ pub struct Scripts {
      /// `<details open>` from markup, by node, until their `toggle` has been.
      pub unfolded: Vec<u32> = []
      /// Open details in template contents have no task until connected.
@@ -149,7 +149,7 @@
      /// `<svg>` elements inside others that the parser made, until their `load` has been.
      pub drawings: Vec<base.NodeId> = []
      /// The parser made some, and their first nodes haven't been told yet.
-@@ -216,6 +217,15 @@ priv fn run_script(mut p: Page, ix: u32) {
+@@ -220,6 +221,15 @@ priv fn run_script(mut p: Page, ix: u32) {
      if p.host.view.scripts.opens == opens { load_ended(mut p.host) }
  }
  

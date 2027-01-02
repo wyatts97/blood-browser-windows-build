@@ -494,7 +494,7 @@
      pub phone_dirty: bool = true
      pub scripts: Scripts = Scripts {}
      /// The debugger of this document's target needs script source records.
-@@ -423,6 +428,8 @@ pub fn ImageSlot.name(s: ImageSlot) -> view str { if s.key.is_empty() { s.url }
+@@ -427,6 +432,8 @@ pub fn ImageSlot.name(s: ImageSlot) -> view str { if s.key.is_empty() { s.url }
  
  priv struct Parked { doc: dom.Document, view: View }
  
@@ -556,7 +556,7 @@
  pub struct Heap { pub ix: u32, pub doc: u32, priv back: u32, priv realm: u32 }
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -592,6 +592,11 @@ pub fn Host.paint(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster.
+@@ -596,6 +596,11 @@ pub fn Host.paint(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster.
  pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
      tree_in_order(mut h)
      paint_frames(mut h, clip)
@@ -568,7 +568,7 @@
      h.paint_cache.scene_for(h.at, h.view.style_pass)
      h.clock.start()
      h.pictures.by_node.clear()
-@@ -669,13 +674,7 @@ priv fn paint_frames(mut h: Host, clip: base.Rect) {
+@@ -673,13 +678,7 @@ priv fn paint_frames(mut h: Host, clip: base.Rect) {
          }
          let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, base.TRANSPARENT) }
          h.enter(me)
@@ -583,7 +583,7 @@
      }
  }
  
-@@ -743,7 +742,7 @@ priv fn paint_bands(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raste
+@@ -747,7 +746,7 @@ priv fn paint_bands(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raste
  
  pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
      if !h.load_missing_fonts() { return false }
@@ -592,7 +592,7 @@
      true
  }
  
-@@ -842,6 +841,7 @@ pub fn Page.present(mut p: Page) -> bool {
+@@ -846,6 +845,7 @@ pub fn Page.present(mut p: Page) -> bool {
          for x in before { if p.host.parked[x.0].view.size != x.1 && p.host.parked[x.0].view.phase is .Complete { resized.push(x.0) } }
      }
      p.host.enter(back)
@@ -622,7 +622,7 @@
      priv next: u32 = 0
      priv epoch: u64 = 0
      /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
-@@ -291,10 +291,11 @@ priv fn checkpoint(mut p: Page) {
+@@ -292,10 +292,11 @@ priv fn checkpoint(mut p: Page) {
          if i >= 100_000 || now() >= p.host.deadline {
              p.host.note("microtask limit")
              // The promises of other documents aren't lost: they get a task of their own.
@@ -636,7 +636,7 @@
              break
          }
          let m = p.host.scheduler.micro[i]
-@@ -302,7 +303,7 @@ priv fn checkpoint(mut p: Page) {
+@@ -303,7 +304,7 @@ priv fn checkpoint(mut p: Page) {
          // Without a callback it's a task that does nothing itself: the promises of its document run at its end.
          if m.1 == NO_SLOT {
              if !p.host.scheduler.owed.contains(m.0) { i += 1; continue }

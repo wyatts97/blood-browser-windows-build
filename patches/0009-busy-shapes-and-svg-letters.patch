@@ -1,6 +1,6 @@
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -339,6 +339,10 @@ pub struct View {
+@@ -343,6 +343,10 @@ pub struct View {
      priv swarms: Map<Kin, Swarm> = Map.new()
      pub selected_range: Option<AbstractRange> = .None
      pub style_images_at: u64 = 0
@@ -13,7 +13,7 @@
      pub sections_all: bool = false
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -355,7 +355,12 @@ pub fn Host.start_late_loads(mut h: Host) -> bool {
+@@ -359,7 +359,12 @@ pub fn Host.start_late_loads(mut h: Host) -> bool {
          h.layout_for("resources")
          h.size_frames()
          if lazy_images(mut h) { any = true }

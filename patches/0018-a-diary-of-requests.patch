@@ -85,7 +85,7 @@
      tx.release()
 --- a/pkg/net/protocol.blood
 +++ b/pkg/net/protocol.blood
-@@ -391,6 +391,8 @@ pub linear struct Handle {
+@@ -393,6 +393,8 @@ pub linear struct Handle {
      pub waker: Option<std.sys.Waker>
      /// Whoever decides about requests gets a message for each. See `judge.blood`.
      pub judge: Option<std.sync.Sink<Vec<u8>>> = .None

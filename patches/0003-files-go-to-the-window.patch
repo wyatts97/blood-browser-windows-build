@@ -52,7 +52,7 @@
      csp_document(mut h, head)
      key_cluster(mut h, head)
      if h.at == 0 { h.clock.mark("first byte") }
-@@ -201,6 +215,13 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
+@@ -197,6 +211,13 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
      take_type(mut h, kind, charset)
  }
  
@@ -125,20 +125,19 @@
          h.db.add_file(h.font.files[ix].path, move data)
 --- a/pkg/engine/web/page_navigation.blood
 +++ b/pkg/engine/web/page_navigation.blood
-@@ -2,6 +2,9 @@
+@@ -2,6 +2,8 @@
  /// Harvest them when returning to the pump, and keep the original deadline.
  namespace web
  
 +/// A person clicked, typed or went back, so where that leads isn't a page that keeps leaving by itself.
 +pub fn Page.by_person(mut p: Page) { p.hops = 0 }
-+
- priv fn pending_navigation(mut p: Page) -> bool {
-     // Only a connected DevTools client can take over navigation via
-     // Page.take_navigation. Preload scripts and passive exception collection
-@@ -12,7 +15,9 @@ priv fn pending_navigation(mut p: Page) -> bool {
+ /// These travel together, even when the target is another document or a
+ /// navigate listener runs before the request. Never read the target's URL
+ /// as the source of a policy supplied by another window.
+@@ -25,7 +27,9 @@ priv fn pending_navigation(mut p: Page) -> bool {
      if ix < p.runtimes.len_linear() { target = std.mem.take(mut p.runtimes[ix].host.events.navigation) }
      let form = if p.host.html_api.nav_doc == p.host.at { std.mem.take(mut p.host.html_api.navigation) } else { Option<net.Request>.None }
-     if form is .Some(req) { target = .Some((req.url.clone(), .None)) }
+     if form is .Some(req) { target = .Some((req.url.clone(), NavigationSource { doc: p.host.at, url: req.referrer.clone(), policy: req.referer_policy.clone() })) }
 -    if target.is_none() && p.host.view.phase is .Complete {
 +    // In a window, Back also leaves a page that failed or still loads.
 +    let leaves = p.host.tools.live && p.host.view.arrival is .Traverse
@@ -166,7 +165,7 @@
  pub fn Io.refuse(io: Io, id: net.ReqId, kind: net.ErrorKind, why: str) {
      io.emit(.Failed { id, kind, message: net.own(why) })
  }
-@@ -397,11 +408,12 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
+@@ -392,11 +403,12 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
          if cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) { io.job_fail(j, .Cors, why); return false }
      }
      io.jobs[ji].keep = []
@@ -181,7 +180,7 @@
      }
      io.jobs[ji].status = status
      io.jobs[ji].phase = .Body
-@@ -466,7 +478,8 @@ pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys
+@@ -467,7 +479,8 @@ pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys
      if io.jobs[ji].hollow { return }
      io.jobs[ji].encoded = io.jobs[ji].encoded.saturating_add(bytes.len())
      if io.jobs[ji].decoding.is_empty() {
@@ -191,7 +190,7 @@
          io.jobs[ji].total += bytes.len()
          io.cache_body(ji, bytes)
          if io.jobs[ji].req.stream {
-@@ -488,7 +501,7 @@ priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { st
+@@ -489,7 +502,7 @@ priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { st
      if out.is_empty() { return true }
      let ji = j.to_u64()
      io.jobs[ji].total += out.len()

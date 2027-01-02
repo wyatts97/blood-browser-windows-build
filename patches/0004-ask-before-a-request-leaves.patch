@@ -123,7 +123,7 @@
 +}
 --- a/pkg/net/protocol.blood
 +++ b/pkg/net/protocol.blood
-@@ -389,6 +389,8 @@ pub linear struct Handle {
+@@ -391,6 +391,8 @@ pub linear struct Handle {
      pub tx: std.sync.Sink<Cmd>
      pub rx: std.sync.Channel<Event>
      pub waker: Option<std.sys.Waker>
@@ -132,7 +132,7 @@
      pub next_id: u64
      /// Unix milliseconds when `std.perf.now_ns()` read `epoch_ns`, so a page can tell the date.
      pub epoch_ms: f64
-@@ -445,7 +447,7 @@ pub fn Handle.local_id(mut h: Handle) -> ReqId {
+@@ -447,7 +449,7 @@ pub fn Handle.local_id(mut h: Handle) -> ReqId {
  pub fn Handle.start(mut h: Handle, move req: Request) -> ReqId {
      let id = h.fresh_id()
      if h.tap.disable_cache { req.cache = .NoStore }
@@ -141,7 +141,7 @@
      id
  }
  
-@@ -463,6 +465,7 @@ pub fn Handle.next(mut h: Handle, timeout_ns: u64) -> Option<Event> {
+@@ -465,6 +467,7 @@ pub fn Handle.next(mut h: Handle, timeout_ns: u64) -> Option<Event> {
              other => return .Some(move other)
          }
      }
@@ -149,7 +149,7 @@
      match move h.rx.recv_timeout(timeout_ns) {
          .Ok(ev) => .Some(move ev)
          .Err(_) => .None
-@@ -488,7 +491,8 @@ pub fn Handle.now_ms(h: Handle) -> f64 {
+@@ -490,7 +493,8 @@ pub fn Handle.now_ms(h: Handle) -> f64 {
  
  pub fn Handle.close(move h: Handle) {
      h.send(.Quit)

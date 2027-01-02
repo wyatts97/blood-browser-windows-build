@@ -1,6 +1,6 @@
 --- a/pkg/engine/js/checkpoint.blood
 +++ b/pkg/engine/js/checkpoint.blood
-@@ -95,6 +95,8 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
+@@ -102,6 +102,8 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
      rt.gc_stress = source.gc_stress
      rt.gc_due = source.gc_due
      rt.full_due = source.full_due
@@ -55,7 +55,7 @@
          run_executor(mut rt, j.a, j.c, j.b)
 --- a/pkg/engine/js/runtime.blood
 +++ b/pkg/engine/js/runtime.blood
-@@ -284,6 +284,10 @@ pub linear struct Runtime {
+@@ -289,6 +289,10 @@ pub linear struct Runtime {
      /// The next unrestricted safepoint needs a full collection, for example
      /// to reclaim garbage left by earlier callbacks.
      priv full_due: bool = false
@@ -68,7 +68,7 @@
      pub gc_min: u64
 --- a/pkg/engine/js/trade.blood
 +++ b/pkg/engine/js/trade.blood
-@@ -86,6 +86,8 @@ pub fn Runtime.trade(mut a: Runtime, mut b: Runtime) {
+@@ -88,6 +88,8 @@ pub fn Runtime.trade(mut a: Runtime, mut b: Runtime) {
      swap(mut a.gc_stress, mut b.gc_stress)
      swap(mut a.gc_due, mut b.gc_due)
      swap(mut a.full_due, mut b.full_due)
@@ -79,7 +79,7 @@
      swap(mut a.gc_min, mut b.gc_min)
 --- a/pkg/engine/web/dom_mutate.blood
 +++ b/pkg/engine/web/dom_mutate.blood
-@@ -212,7 +212,7 @@ priv fn clear_detached_modals(mut h: Host) {
+@@ -229,7 +229,7 @@ priv fn clear_detached_modals(mut h: Host) {
      }
  }
  
@@ -88,7 +88,7 @@
      if registry_of(rt.host, n) == NO_SLOT && template_content(rt.host, rt.host.doc.root_of(n)) { left_template(mut rt.host, n) }
      let parent = rt.host.doc.at(n).parent
      if parent.is_none() { return }
-@@ -232,7 +232,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
+@@ -249,7 +249,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
          transient_watches(mut rt, n, parent)
          if record { record_children(mut rt, parent, [], [n], prev, next) }
      }
@@ -97,7 +97,7 @@
      if rt.host.view.base_node.is_some() && !rt.host.doc.is_connected(rt.host.view.base_node) { find_base(mut rt.host) }
      if rt.host.doc.is_element(n, base.atom.SOURCE) { rt.host.sources_changed(parent); queue_images(mut rt) }
      if rt.host.doc.is_element(n, base.atom.IMG) { image_left(mut rt.host, n, parent); queue_images(mut rt) }
-@@ -284,8 +284,10 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
+@@ -303,8 +303,10 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
      while rt.host.doc.at(parent).first.is_some() {
          let c = rt.host.doc.at(parent).first
          out.push(c)
@@ -224,7 +224,7 @@
 +}
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -453,6 +453,8 @@ pub linear struct Host {
+@@ -459,6 +459,8 @@ pub linear struct Host {
      pub tops: Vec<Top> = []
      /// How many documents there will be when old ones are looked for again.
      pub sweep_at: u32 = 32
@@ -235,7 +235,7 @@
      /// By browsing context: how its document came, and what the next one is to have as its state.
 --- a/pkg/engine/web/host_lend.blood
 +++ b/pkg/engine/web/host_lend.blood
-@@ -24,6 +24,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
+@@ -26,6 +26,7 @@ priv fn lend_host(mut a: Host, mut b: Host) {
      std.mem.swap(mut a.parked, mut b.parked)
      std.mem.swap(mut a.tops, mut b.tops)
      std.mem.swap(mut a.sweep_at, mut b.sweep_at)
@@ -281,7 +281,7 @@
  /// Make `event` the `window.event` of the page that `listener` comes from. Returns its document, and what it was there.
 --- a/pkg/engine/web/loader_scripts.blood
 +++ b/pkg/engine/web/loader_scripts.blood
-@@ -230,7 +230,7 @@ priv fn script_tasks(mut p: Page) -> bool {
+@@ -234,7 +234,7 @@ priv fn script_tasks(mut p: Page) -> bool {
      // Yield to the page deadline even when sweeping keeps the live count low.
      let stop = p.host.documents().saturating_add(MAX_FRAME_DEPTH)
      while doc < p.host.documents() && doc < stop {
@@ -331,8 +331,8 @@
              let why = if budget == rt.host.deadline { "job" } else if rt.host.settle_until != 0 && budget == rt.host.settle_until { "settle" } else { "script" }
 --- a/pkg/engine/web/page_settle.blood
 +++ b/pkg/engine/web/page_settle.blood
-@@ -18,6 +18,7 @@ priv fn stop_scripts(mut h: Host) {
-     h.note("page did not settle")
+@@ -17,6 +17,7 @@ priv fn stop_scripts(mut h: Host) {
+     note_once(mut h, "page did not settle")
      h.scheduler.alarms.clear()
      h.scheduler.micro.clear()
 +    h.scheduler.owed.clear()
@@ -350,7 +350,7 @@
      priv next: u32 = 0
      priv epoch: u64 = 0
      /// CDP's page clock, in the same units as alarm deadlines. Zero follows real time.
-@@ -288,11 +290,21 @@ priv fn checkpoint(mut p: Page) {
+@@ -289,11 +291,21 @@ priv fn checkpoint(mut p: Page) {
      while i < p.host.scheduler.micro.len() {
          if i >= 100_000 || now() >= p.host.deadline {
              p.host.note("microtask limit")
@@ -375,7 +375,7 @@
      }
 --- a/pkg/engine/web/win_popup.blood
 +++ b/pkg/engine/web/win_popup.blood
-@@ -448,6 +448,21 @@ pub fn Window_resize_by(mut rt: js.Runtime, dx: i32, dy: i32) {
+@@ -461,6 +461,21 @@ pub fn Window_resize_by(mut rt: js.Runtime, dx: i32, dy: i32) {
  /// How many retired documents keep everything, for scripts that still hold something of theirs.
  priv const KEEP_RETIRED: u64 = 8
  
@@ -397,7 +397,7 @@
  /// Whether there are too many documents for another.
  pub fn Host.crowded(h: Host) -> bool {
      if h.documents() <= MAX_FRAMES { return false }
-@@ -473,7 +488,8 @@ priv fn sweep_documents(mut p: Page) {
+@@ -486,7 +501,8 @@ priv fn sweep_documents(mut p: Page) {
              retired.push(d)
          }
      }

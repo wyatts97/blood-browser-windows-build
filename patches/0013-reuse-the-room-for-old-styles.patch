@@ -1,9 +1,9 @@
 --- a/pkg/engine/web/anim_css.blood
 +++ b/pkg/engine/web/anim_css.blood
-@@ -12,9 +12,19 @@ pub fn styles_before(mut h: Host) -> StylesBefore {
-     h.view.css.keep_old = h.view.styled
-     if !h.view.styled { return StylesBefore { of_node: [], bases: Map.new(), pseudos: Map.new(), styled: false } }
-     let _ = watch
+@@ -14,7 +14,19 @@ pub fn styles_before(mut h: Host) -> StylesBefore {
+     if h.view.layout_dirty && !watch {
+         return StylesBefore { of_node: [], bases: Map.new(), pseudos: Map.new(), styled: true, epoch: h.view.styles.epoch }
+     }
 -    StylesBefore { of_node: h.view.styles.of_node.clone(), bases: h.view.styles.bases.clone(), pseudos: h.view.styles.pseudos.clone(), styled: true, epoch: h.view.styles.epoch }
 +    // A page that makes and drops many elements has a long list. The room for the copy is used again: getting it anew costs
 +    // more than filling it.
@@ -13,14 +13,14 @@
 +    while of_node.len() < n { of_node.push(css.NO_STYLE) }
 +    let _ = std.slice.copy_from(mut of_node[0..n], h.view.styles.of_node[0..n])
 +    StylesBefore { of_node: move of_node, bases: h.view.styles.bases.clone(), pseudos: h.view.styles.pseudos.clone(), styled: true, epoch: h.view.styles.epoch }
++}
++
++/// Give back the room that `styles_before` took. It took none if nobody was going to look at the old styles.
++fn done_with(mut h: Host, move before: StylesBefore) {
++    if !before.of_node.is_empty() { h.styles_room = std.mem.replace(mut before.of_node, []) }
  }
  
-+/// Give back the room that `styles_before` took.
-+fn done_with(mut h: Host, move before: StylesBefore) { h.styles_room = std.mem.replace(mut before.of_node, []) }
-+
  priv fn plain_id(st: css.Styles, n: u32, p: css.Pseudo) -> u32 {
-     if st.bases.lookup((n, p)) is .Some(b) { return b }
-     css.style_id(st, base.NodeId { ix: n }, p)
 --- a/pkg/engine/web/canvas_notes_tests.blood
 +++ b/pkg/engine/web/canvas_notes_tests.blood
 @@ -29,7 +29,8 @@ priv fn noted_after(noted: bool, steps: u64) -> str fails { js.Throw, std.sys.Io
@@ -70,7 +70,7 @@
  }
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -485,6 +485,8 @@ pub linear struct Host {
+@@ -491,6 +491,8 @@ pub linear struct Host {
      objected: bool = false
      /// Heaps of such documents, made new and waiting for a document.
      pub free_heaps: Vec<u32> = []
@@ -81,7 +81,7 @@
      pub loads: Map<u64, Pending>
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -118,6 +118,7 @@ pub fn Host.ensure_style(mut h: Host) {
+@@ -122,6 +122,7 @@ pub fn Host.ensure_style(mut h: Host) {
              if h.o.trace_layout { trace_solved(mut h) }
              if h.o.check_layout { check_pass(h,true) }
          }
