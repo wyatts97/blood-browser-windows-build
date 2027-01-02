@@ -28,7 +28,7 @@ use windows_sys::Win32::{
             PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc,
         },
         Registry::{HKEY_CURRENT_USER, KEY_READ, RegOpenKeyExW},
-        Threading::{GetCurrentProcess, OpenProcess, PROCESS_VM_READ},
+        Threading::{GetCurrentProcess, GetProcessId, OpenProcess, PROCESS_VM_READ},
     },
 };
 
@@ -36,8 +36,10 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let done = match args.first().and_then(|a| a.to_str()) {
         Some("test") => test(),
-        Some("say") => { println!("here"); Ok(true) }
-        Some("why") => why(),
+        Some("wait") => {
+            let _nothing = io::stdin().read(&mut [0]);
+            Ok(true)
+        }
         Some("attempts") => {
             attempts(&args[1..]);
             Ok(true)
@@ -77,6 +79,17 @@ fn test() -> io::Result<bool> {
             wide(memory).as_ptr(),
         )
     };
+    // One that waits in a cage of its own, for the others to look into.
+    let (input, _stays_open) = cage::pipe()?;
+    let waits = cage::start(&Start {
+        program: &own,
+        args: &["wait".into()],
+        input: &input,
+        output: None,
+        handles: &[],
+        environment: &[],
+        trust: Trust::Cage,
+    })?;
     let run = |trust| -> io::Result<Vec<(String, bool, String)>> {
         let (input, _stays_open) = cage::pipe()?;
         let (read, output) = cage::pipe()?;
@@ -90,6 +103,7 @@ fn test() -> io::Result<bool> {
                 server.local_addr()?.to_string().into(),
                 std::process::id().to_string().into(),
                 memory.into(),
+                number(&waits).to_string().into(),
             ],
             input: &input,
             output: Some(&output),
@@ -115,6 +129,10 @@ fn test() -> io::Result<bool> {
     let free = run(Trust::User)?;
     let caged = run(Trust::Cage)?;
     let _gone = fs::remove_file(&secret);
+    if waits.ended(Duration::ZERO) {
+        println!("the one that waits has ended");
+    }
+    waits.kill();
     println!("{:<34}{:<9}in a cage", "", "without");
     let mut good = !caged.is_empty() && free.len() == caged.len();
     for ((name, free, _), (_, caged, why)) in free.iter().zip(&caged) {
@@ -191,6 +209,11 @@ fn attempts(args: &[OsString]) {
         say(
             "look into another program",
             there(OpenProcess(PROCESS_VM_READ, 0, parent)),
+        );
+        let other = text(5).parse().unwrap_or(0);
+        say(
+            "look into another cage",
+            there(OpenProcess(PROCESS_VM_READ, 0, other)),
         );
         let name = wide(&text(4));
         say(
@@ -315,30 +338,7 @@ fn give(handle: &OwnedHandle, to: &Process) -> io::Result<HANDLE> {
     }
 }
 
-fn why() -> io::Result<bool> {
-    let own = std::env::current_exe()?;
-    let all: Vec<(String, u64, u64)> = (0..32).map(|s| (format!("skip {s:05b}"), s, 0u64))
-        .chain((0..16).map(|b| (format!("no rule {}", b * 4), 0, 0xFu64 << (b * 4))))
-        .chain((0..16).map(|b| (format!("no rule {} no container", b * 4), 12, 0xFu64 << (b * 4)))).collect();
-    for trust in [Trust::User, Trust::Cage] {
-        for (name, skip, off) in &all {
-            // SAFETY: one thread.
-            unsafe { std::env::set_var("CAGE_SKIP", skip.to_string()); std::env::set_var("CAGE_RULES_OFF", off.to_string()); }
-            let (input, _w) = cage::pipe()?;
-            let (read, output) = cage::pipe()?;
-            let got = cage::start(&Start { program: &own, args: &["say".into()], input: &input, output: Some(&output), handles: &[], environment: &[], trust });
-            drop(output);
-            let mut text = String::new();
-            File::from(read).read_to_string(&mut text)?;
-            println!("{trust:?} {name}: {}", match got { Ok(p) => { let e = p.ended(Duration::from_secs(3)); format!("started, {:?} {}", text.trim(), if e { code(&p) } else { "stays".into() }) } Err(e) => format!("{e}") });
-        }
-    }
-    Ok(true)
-}
-
-fn code(p: &Process) -> String {
-    let mut c = 0;
-    // SAFETY: an open handle.
-    unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(p.handle().as_raw_handle(), &mut c) };
-    format!("{c:#x}")
+fn number(process: &Process) -> u32 {
+    // SAFETY: the handle is open.
+    unsafe { GetProcessId(process.handle().as_raw_handle()) }
 }

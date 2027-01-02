@@ -17,9 +17,11 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
+    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation, WAIT_OBJECT_0},
     Security::{
-        FreeSid, Isolation::DeriveAppContainerSidFromAppContainerName, PSID, SECURITY_CAPABILITIES,
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName},
+        PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
     },
     System::{
         JobObjects::{
@@ -28,7 +30,6 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
         Pipes::CreatePipe,
-        SystemServices::JOB_OBJECT_UILIMIT_ALL,
         Threading::{
             CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -158,13 +159,9 @@ pub fn start(what: &Start) -> io::Result<Process> {
     given.extend(what.output.map(AsRawHandle::as_raw_handle));
     given.extend(what.handles.iter().map(|h| h.as_raw_handle()));
     let job = job(what.trust)?;
-    let skip: u64 = std::env::var("CAGE_SKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let without: u64 = std::env::var("CAGE_RULES_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let rules = (if caged { CAGE_RULES } else { RULES }) & !without;
-    // No name is used twice, so no two programs in cages may touch each other.
-    let name = caged.then(Name::new).transpose()?;
+    let rules = if caged { CAGE_RULES } else { RULES };
     let capabilities = SECURITY_CAPABILITIES {
-        AppContainerSid: name.as_ref().map_or(ptr::null_mut(), |n| n.0),
+        AppContainerSid: if caged { name()? } else { ptr::null_mut() },
         ..Default::default()
     };
     let no_packages: u32 = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
@@ -172,15 +169,15 @@ pub fn start(what: &Start) -> io::Result<Process> {
 
     let mut list = Attributes::new(6)?;
     list.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given.as_slice())?;
-    if skip & 1 == 0 { list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job)?; }
-    if skip & 2 == 0 { list.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &rules)?; }
+    list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job)?;
+    list.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &rules)?;
     if caged {
-        if skip & 4 == 0 { list.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?; }
-        if skip & 8 == 0 { list.set(
+        list.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+        list.set(
             PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
             &no_packages,
-        )?; }
-        if skip & 16 == 0 { list.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &no_children)?; }
+        )?;
+        list.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &no_children)?;
     }
 
     let mut info = STARTUPINFOEXW::default();
@@ -199,6 +196,10 @@ pub fn start(what: &Start) -> io::Result<Process> {
         CREATE_NO_WINDOW
     };
 
+    let guard = caged.then(Guard::new).transpose()?;
+    let guard = guard.as_ref().map(|g| g.attributes());
+    let guarded = guard.as_ref().map_or(ptr::null(), ptr::from_ref);
+
     // One at a time: what may be inherited is a mark on the handle, for all programs that start meanwhile.
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -210,8 +211,8 @@ pub fn start(what: &Start) -> io::Result<Process> {
         yes(CreateProcessW(
             program.as_ptr(),
             line.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
+            guarded,
+            guarded,
             1,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | console,
             environment.as_ptr().cast(),
@@ -247,32 +248,76 @@ impl Drop for Marked<'_> {
     }
 }
 
-/// The identity of a cage. Windows makes it from a name, and nothing is stored for it.
+/// The identity of all cages. Windows wants to know it before a program starts with it, and keeps a folder for it, which
+/// stays empty. The installer's other half takes it away.
 struct Name(PSID);
 
-impl Name {
-    fn new() -> io::Result<Self> {
-        use std::hash::{BuildHasher, RandomState};
-        let random = || RandomState::new().hash_one(std::process::id());
-        let name = wide(OsStr::new(&format!(
-            "page.{:016x}{:016x}",
-            random(),
-            random()
-        )));
-        let mut sid: PSID = ptr::null_mut();
-        // SAFETY: the name ends with a NUL, and the place for the result is ours.
-        let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
-        if result < 0 || sid.is_null() {
-            return Err(io::Error::from_raw_os_error(result));
+// SAFETY: it is never changed or freed.
+unsafe impl Send for Name {}
+// SAFETY: as above.
+unsafe impl Sync for Name {}
+
+const NAME: &str = "livepage.cage";
+
+fn name() -> io::Result<PSID> {
+    static KNOWN: OnceLock<Name> = OnceLock::new();
+    if let Some(name) = KNOWN.get() {
+        return Ok(name.0);
+    }
+    let text = wide(OsStr::new(NAME));
+    let mut sid: PSID = ptr::null_mut();
+    // SAFETY: the texts end with a NUL, and the place for the result is ours.
+    let result = unsafe {
+        let all = text.as_ptr();
+        let new = CreateAppContainerProfile(all, all, all, ptr::null(), 0, &mut sid);
+        if new == EXISTS {
+            DeriveAppContainerSidFromAppContainerName(all, &mut sid)
+        } else {
+            new
         }
-        Ok(Self(sid))
+    };
+    if result < 0 || sid.is_null() {
+        // The lower half of most of these is an ordinary error of Windows.
+        return Err(io::Error::from_raw_os_error(result & 0xFFFF));
+    }
+    Ok(KNOWN.get_or_init(|| Name(sid)).0)
+}
+/// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`
+const EXISTS: i32 = 0x8007_00B7_u32 as i32;
+
+/// Who may open a program in a cage: its user and the system. That leaves out the other cages, though they have the same
+/// user and the same name.
+struct Guard(PSECURITY_DESCRIPTOR);
+
+impl Guard {
+    fn new() -> io::Result<Self> {
+        let rules = wide(OsStr::new("D:P(A;;GA;;;OW)(A;;GA;;;SY)"));
+        let mut guard: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: the text ends with a NUL, and the place for the result is ours.
+        yes(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                rules.as_ptr(),
+                SDDL_REVISION_1,
+                &mut guard,
+                ptr::null_mut(),
+            )
+        })?;
+        Ok(Self(guard))
+    }
+
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        }
     }
 }
 
-impl Drop for Name {
+impl Drop for Guard {
     fn drop(&mut self) {
-        // SAFETY: it came from `DeriveAppContainerSidFromAppContainerName`, which asks for this.
-        unsafe { FreeSid(self.0) };
+        // SAFETY: it came from the call above, which asks for this.
+        unsafe { LocalFree(self.0) };
     }
 }
 
@@ -320,6 +365,9 @@ impl Drop for Attributes {
     }
 }
 
+/// Every `JOB_OBJECT_UILIMIT_…` that all versions know. The newest has one more, for input methods.
+const NO_DESKTOP: u32 = 0xFF;
+
 /// The job that Windows ends with this program, however that ends. Those in cages also have no part in the desktop.
 fn job(trust: Trust) -> io::Result<HANDLE> {
     static JOBS: [OnceLock<usize>; 2] = [OnceLock::new(), OnceLock::new()];
@@ -342,7 +390,7 @@ fn job(trust: Trust) -> io::Result<HANDLE> {
         ))?;
         if trust == Trust::Cage {
             let screen = JOBOBJECT_BASIC_UI_RESTRICTIONS {
-                UIRestrictionsClass: JOB_OBJECT_UILIMIT_ALL,
+                UIRestrictionsClass: NO_DESKTOP,
             };
             yes(SetInformationJobObject(
                 job,
