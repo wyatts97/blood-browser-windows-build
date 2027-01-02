@@ -414,6 +414,10 @@ fn environment(more: &[(&str, String)], caged: bool) -> Vec<u16> {
         .filter(|(name, _)| !more.iter().any(|(n, _)| name.eq_ignore_ascii_case(n)))
         .collect();
     all.extend(more.iter().map(|(n, v)| (n.into(), v.into())));
+    if caged {
+        // Windows wants to put the cage's own folder into this one, and fails without it.
+        all.push(("LOCALAPPDATA".into(), "C:\\".into()));
+    }
     // Windows wants them in this order.
     all.sort_by_key(|(name, _)| name.to_ascii_uppercase());
     let mut block = Vec::new();

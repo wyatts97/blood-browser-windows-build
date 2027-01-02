@@ -104,7 +104,8 @@ fn test() -> io::Result<bool> {
                 std::process::id().to_string().into(),
                 memory.into(),
                 number(&waits).to_string().into(),
-            ],
+                "environment".into(),
+            ][..if trust == Trust::Cage { 7 } else { 6 }],
             input: &input,
             output: Some(&output),
             handles: &[],
@@ -116,6 +117,9 @@ fn test() -> io::Result<bool> {
         File::from(read).read_to_string(&mut text)?;
         if !process.ended(Duration::from_secs(5)) {
             process.kill();
+        }
+        for line in text.lines().filter(|l| l.starts_with('#')) {
+            println!("{line}");
         }
         Ok(text
             .lines()
@@ -173,6 +177,9 @@ fn attempts(args: &[OsString]) {
     let text = |i: usize| args[i].to_string_lossy().into_owned();
     let brief = Duration::from_secs(3);
     say("say something", Ok(()));
+    for (name, value) in std::env::vars().take(if args.len() > 6 { 99 } else { 0 }) {
+        println!("# {name}={value}");
+    }
     say("read a file of the user", fs::read(&args[0]).map(drop));
     say("list the user's folder", {
         let folder = Path::new(&args[0]).parent().unwrap_or(Path::new("C:\\"));
