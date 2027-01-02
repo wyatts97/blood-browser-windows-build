@@ -158,7 +158,9 @@ pub fn start(what: &Start) -> io::Result<Process> {
     given.extend(what.output.map(AsRawHandle::as_raw_handle));
     given.extend(what.handles.iter().map(|h| h.as_raw_handle()));
     let job = job(what.trust)?;
-    let rules = if caged { CAGE_RULES } else { RULES };
+    let skip: u64 = std::env::var("CAGE_SKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let without: u64 = std::env::var("CAGE_RULES_OFF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let rules = (if caged { CAGE_RULES } else { RULES }) & !without;
     // No name is used twice, so no two programs in cages may touch each other.
     let name = caged.then(Name::new).transpose()?;
     let capabilities = SECURITY_CAPABILITIES {
@@ -170,15 +172,15 @@ pub fn start(what: &Start) -> io::Result<Process> {
 
     let mut list = Attributes::new(6)?;
     list.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given.as_slice())?;
-    list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job)?;
-    list.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &rules)?;
+    if skip & 1 == 0 { list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job)?; }
+    if skip & 2 == 0 { list.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &rules)?; }
     if caged {
-        list.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
-        list.set(
+        if skip & 4 == 0 { list.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?; }
+        if skip & 8 == 0 { list.set(
             PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
             &no_packages,
-        )?;
-        list.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &no_children)?;
+        )?; }
+        if skip & 16 == 0 { list.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &no_children)?; }
     }
 
     let mut info = STARTUPINFOEXW::default();

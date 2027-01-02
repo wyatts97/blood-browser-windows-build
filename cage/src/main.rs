@@ -36,6 +36,8 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let done = match args.first().and_then(|a| a.to_str()) {
         Some("test") => test(),
+        Some("say") => { println!("here"); Ok(true) }
+        Some("why") => why(),
         Some("attempts") => {
             attempts(&args[1..]);
             Ok(true)
@@ -311,4 +313,32 @@ fn give(handle: &OwnedHandle, to: &Process) -> io::Result<HANDLE> {
     } else {
         Ok(there)
     }
+}
+
+fn why() -> io::Result<bool> {
+    let own = std::env::current_exe()?;
+    let all: Vec<(String, u64, u64)> = (0..32).map(|s| (format!("skip {s:05b}"), s, 0u64))
+        .chain((0..16).map(|b| (format!("no rule {}", b * 4), 0, 0xFu64 << (b * 4))))
+        .chain((0..16).map(|b| (format!("no rule {} no container", b * 4), 12, 0xFu64 << (b * 4)))).collect();
+    for trust in [Trust::User, Trust::Cage] {
+        for (name, skip, off) in &all {
+            // SAFETY: one thread.
+            unsafe { std::env::set_var("CAGE_SKIP", skip.to_string()); std::env::set_var("CAGE_RULES_OFF", off.to_string()); }
+            let (input, _w) = cage::pipe()?;
+            let (read, output) = cage::pipe()?;
+            let got = cage::start(&Start { program: &own, args: &["say".into()], input: &input, output: Some(&output), handles: &[], environment: &[], trust });
+            drop(output);
+            let mut text = String::new();
+            File::from(read).read_to_string(&mut text)?;
+            println!("{trust:?} {name}: {}", match got { Ok(p) => { let e = p.ended(Duration::from_secs(3)); format!("started, {:?} {}", text.trim(), if e { code(&p) } else { "stays".into() }) } Err(e) => format!("{e}") });
+        }
+    }
+    Ok(true)
+}
+
+fn code(p: &Process) -> String {
+    let mut c = 0;
+    // SAFETY: an open handle.
+    unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(p.handle().as_raw_handle(), &mut c) };
+    format!("{c:#x}")
 }

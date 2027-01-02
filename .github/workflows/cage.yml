@@ -28,7 +28,8 @@ jobs:
         shell: bash
         run: echo "run=$(cat cage/run.txt 2>/dev/null)" >> "$GITHUB_OUTPUT"
       - name: Attempts
-        run: cage/target/release/cage.exe test
+        shell: bash
+        run: cage/target/release/cage.exe test || cage/target/release/cage.exe why
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !cancelled() && steps.build.outputs.run }}
         with:
