@@ -7,8 +7,8 @@ namespace livepage
 
 /// Events that a page's loop sends itself, by number. The page's own numbers start at 1 and never get there.
 /// What the window says: a page with its two pipes, or cookies as JSON.
-const PAGE: u8 = 1
-const COOKIES: u8 = 2
+const NEW_PAGE: u8 = 1
+const NEW_COOKIES: u8 = 2
 const CHANGES: net.ReqId = net.ReqId { raw: 0x7fff_ffff_ffff_fff0 }
 
 /// A cookie as the last page left it, and the turn in which that was.
@@ -44,12 +44,12 @@ fn run_network(window: i32) needs { std.sys.Host, std.tasks.Tasks, Native, jsjit
             let what = b.view_of()[0]
             let size = std.bytes.load_u32_le(b.view_of(), 1).to_u64()
             if size > LONGEST || !read_exactly(mut b, size) { break }
-            if what == COOKIES {
+            if what == NEW_COOKIES {
                 let told = net.cookies_from_json(std.text.from_utf8_lossy(b.view_of())) catch { _ => [] }
                 std.sync.Shared.with_mutex(jar, { j => j.learn(told) })
                 continue
             }
-            if what != PAGE || size != 16 { break }
+            if what != NEW_PAGE || size != 16 { break }
             let from = pipe(std.bytes.load_u64_le(b.view_of(), 0), false)
             let to = pipe(std.bytes.load_u64_le(b.view_of(), 8), true)
             if from < 0 || to < 0 { continue }
