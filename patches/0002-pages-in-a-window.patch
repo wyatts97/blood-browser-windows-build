@@ -51,7 +51,7 @@
 +pub fn Page.stop(mut p: Page) {
 +    for doc in 0u32..p.host.documents() {
 +        p.host.enter(doc)
-+        if !p.host.view.gone && !p.host.view.retired { stop_document(mut p.host) }
++        if !p.host.view.gone && !p.host.view.retired { p.host.stop_document() }
 +    }
 +    p.host.enter(p.top)
  }
