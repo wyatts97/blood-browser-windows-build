@@ -35,10 +35,11 @@ fn Jar.news(j: Jar, since: u64) -> (Vec<net.Cookie>, u64) {
 /// `window` hears which cookies pages got, for a network process after this one or beside it.
 fn run_network(window: i32) needs { std.sys.Host, std.tasks.Tasks, Native, jsjit.RunGenerated } {
     let config = net.host_paths(net.Config { allow_file: false, cache_bytes: CACHE_BYTES })
+    let desk = std.sync.Shared.new_mutex(net.Desk.new())
     let jar = std.sync.Shared.new_mutex(Jar { kept: std.Map.new(), turn: 0 })
     scope {
         let pages = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        pages.push_linear(fork { index_fonts(config) })
+        pages.push_linear(fork { index_fonts(config, desk) })
         let b = std.bytes.Bytes.new()
         while read_exactly(mut b, 5) {
             let what = b.view_of()[0]
@@ -53,19 +54,20 @@ fn run_network(window: i32) needs { std.sys.Host, std.tasks.Tasks, Native, jsjit
             let from = pipe(std.bytes.load_u64_le(b.view_of(), 0), false)
             let to = pipe(std.bytes.load_u64_le(b.view_of(), 8), true)
             if from < 0 || to < 0 { continue }
-            pages.push_linear(fork { serve_page(config, from, to, window, jar) })
+            pages.push_linear(fork { serve_page(config, desk, from, to, window, jar) })
         }
         // The window has gone. Its pages can't outlive it, and nothing here is worth waiting for.
         Native.leave(0)
         Vec.drain_with(move pages, { move t => std.tasks.Task.join_ok(move t) })
     }
     std.sync.Shared.release_mutex(move jar)
+    desk.release_mutex_with({ move d => d.close() })
 }
 
 /// One page's network, until the page goes.
-fn serve_page(config: net.Config, from: i32, to: i32, window: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>)
+fn serve_page(config: net.Config, desk: std.sync.Shared<std.sync.Mutex<net.Desk>>, from: i32, to: i32, window: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, Native } {
-    net.with_io_on_worker(config, { => () }, { move io, move _nothing => {
+    net.with_io_on_worker(config, desk, { move io => {
         let asked = io.rx.sink()
         scope {
             let hearing = fork { hear_page(from, asked) }
@@ -153,9 +155,9 @@ const HOUR: u64 = 3_600_000_000_000
 
 /// Looks at the fonts of this computer once and keeps what they offer on the disk. Pages can't write there, so without
 /// this each of them would look for itself.
-fn index_fonts(config: net.Config)
+fn index_fonts(config: net.Config, desk: std.sync.Shared<std.sync.Mutex<net.Desk>>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, jsjit.RunGenerated } {
-    net.with_io_on_worker(config, { => () }, { move io, move _nothing => {
+    net.with_io_on_worker(config, desk, { move io => {
         let p = web.Page.open(move io, web.PageOptions { standalone: true })
         p.host.deadline = web.deadline_in(FONTS_MS)
         let _ = p.set_content("<p>a</p>", "about:blank")

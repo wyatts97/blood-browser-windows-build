@@ -10,7 +10,7 @@ import time
 
 import psutil
 
-from measure import QUIT, Page, judge
+from measure import GO, QUIT, Page, judge, text
 
 HOME = b"""<!DOCTYPE html><title>none</title><canvas id=c></canvas><p style="font:16px Georgia">words</p><script>
 document.cookie = 'theme=grey';
@@ -53,6 +53,36 @@ def load(program, number, address, starts):
     return page, page.title, time.time() - began
 
 
+def wait(page, starts, began):
+    while time.time() - began < 25 and page.process.poll() is None:
+        if page.title.startswith(starts) and not page.loading:
+            break
+        time.sleep(0.002)
+    return time.time() - began
+
+
+def ready(program, site):
+    """How much sooner a page is there whose process was started ahead of time, and what such a process takes."""
+    os.environ["CAGE"] = "on"
+    for turn in range(4):
+        for address, starts in ((site + "/who", "who"), ("https://en.wikipedia.org/wiki/Cat", "Cat")):
+            times = []
+            for ahead in (False, True):
+                number = 1000 + turn * 10 + ahead + (5 if starts == "Cat" else 0)
+                began = time.time()
+                page = Page(program, number, "about:blank" if ahead else address, True)
+                if ahead:
+                    time.sleep(1.5)
+                    own = psutil.Process(page.process.pid)
+                    sizes = [p.memory_info().private / 2**20 for p in own.children() if p.name() == "livepage.exe"]
+                    began = time.time()
+                    page.send(GO, text(address))
+                times.append(wait(page, starts, began))
+                page.send(QUIT)
+                page.process.wait(8)
+            print(f"{starts}: started for it {times[0]:.3f} s, ready before {times[1]:.3f} s; waiting takes MB", [round(s) for s in sizes])
+
+
 def main():
     folder = os.path.abspath(sys.argv[1])
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
@@ -84,6 +114,7 @@ def main():
                     print("  it doesn't end")
                     titles["ends"] = {1, 2}
                     page.process.kill()
+    ready(os.path.join(folder, "cage.exe"), site)
     bad = [t for t in titles.values() if len(t) != 1] or [t for t in titles.values() if not next(iter(t)).startswith(("done", "Cat"))]
     bad += [t for t in titles[site + "/"] if "true true theme=grey" not in t]
     print("FAILED: " + str(bad) if bad else "All ways give the same page.")

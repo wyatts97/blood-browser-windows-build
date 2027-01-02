@@ -1,0 +1,377 @@
+--- a/pkg/netio/conn.blood
++++ b/pkg/netio/conn.blood
+@@ -90,6 +90,18 @@ pub struct Conn {
+     streams: Vec<(u32, u32)> = []
+     /// Index into `Io.sockets` for a WebSocket's connection.
+     ws: u32 = 0xffff_ffff
++    /// The site it has served, and whether there was another (`pool.blood`).
++    site: str = ""
++    mixed: bool = false
++}
++
++/// What is left in the place of a connection that went elsewhere.
++fn Conn.gone(gen: u32) -> Conn {
++    Conn {
++        live: false, gen, group: NONE, host: "", port: 0, secure: false, via: .Direct, stage: .AskHost, began_ns: 0
++        dials: Vec.new_linear<Vec<std.os.Fd>>(), fd: Vec.new_linear<std.os.Fd>(), outer: [], inner: []
++        mid: std.bytes.Bytes.new(), rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), deadline_ns: 0, h2: []
++    }
+ }
+ 
+ pub fn Conn.discard(move c: Conn) needs { std.sys.Net } {
+@@ -131,6 +143,24 @@ priv fn via_for(cfg: net.Config, host: str, port: u16, secure: bool, tunnel: boo
+ }
+ 
+ /// Open a connection for a group, or for a WebSocket when `ws` is not `NONE`.
++/// A connection that another page had, for `group`.
++pub fn Io.conn_place(mut io: Io, move c: Conn, group: u32) -> u32 needs { std.sys.Net } {
++    let slot: u32 = 0
++    c.group = group
++    if (try io.free_conns.pop()).ok() is .Some(s) {
++        slot = s
++        c.gen = (io.conns[s.to_u64()].gen + 1) & 0xff_ffff
++        std.mem.replace(mut io.conns[s.to_u64()], move c).discard()
++    } else {
++        slot = io.conns.len_linear().to_u32()
++        c.gen = 0
++        io.conns.push_linear(move c)
++    }
++    io.open += 1
++    io.groups[group.to_u64()].conns.push(slot)
++    slot
++}
++
+ pub fn Io.conn_open(mut io: Io, group: u32, host: str, port: u16, secure: bool, ws: u32) -> u32
+     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let via = via_for(io.config, host, port, secure, secure || ws != NONE)
+@@ -791,10 +821,14 @@ pub fn Io.conn_shut(mut io: Io, ci: u32, polite: bool) needs { std.sys.Net, std.
+     io.conns[c].asking = ""
+     io.conns[c].live = false
+     io.conns[c].job = NONE
++    io.conn_gone(ci, io.conns[c].group)
++}
++
++/// The place of a connection is free again.
++pub fn Io.conn_gone(mut io: Io, ci: u32, g: u32) {
+     let full = io.open >= MAX_SOCKETS
+     io.open -= 1
+     io.free_conns.push(ci)
+-    let g = io.conns[c].group
+     if g != NONE {
+         io.groups[g.to_u64()].conns.retain({ x => x != ci })
+         io.touch(g)
+@@ -844,7 +878,7 @@ pub fn Io.conn_tick(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.
+     if io.now >= io.conns[c].deadline_ns {
+         if io.conns[c].stage == .Ready && io.conns[c].ws != NONE { io.conn_fail(ci, .Timeout, "WebSocket timed out"); return }
+         if io.conns[c].stage == .Ready {
+-            if io.conns[c].job == NONE && io.conns[c].streams.is_empty() && io.conns[c].ws == NONE { io.conn_shut(ci, true); return }
++            if io.conns[c].job == NONE && io.conns[c].streams.is_empty() && io.conns[c].ws == NONE { if !io.conn_lend(ci) { io.conn_shut(ci, true) }; return }
+             io.conns[c].deadline_ns = std.u64.MAX
+         } else {
+             let what = match io.conns[c].stage {
+--- a/pkg/netio/io.blood
++++ b/pkg/netio/io.blood
+@@ -111,6 +111,8 @@ pub linear struct Io {
+     group_of: std.SecureMap<str, u32>
+     dirty: Vec<u32>
+     conns: Vec<Conn>
++    /// What the threads of several pages share, if this is one of them (`pool.blood`).
++    desk: Vec<std.sync.Shared<std.sync.Mutex<Desk>>>
+     free_conns: Vec<u32>
+     open: u64
+     dns: Dns
+@@ -175,11 +177,24 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R
+ /// The job still receives only the ordinary linear handle, after boot.
+ pub fn with_io_prepared<T: std.Storable,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
+     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+-    with_io_on_worker(host_paths(config), prepare, body)
++    let alone = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Desk>>>()
++    let r = with_io_sharing(host_paths(config), alone, prepare, body)
++    Vec.drain_with(move alone, { move d => d.release_mutex_with({ move s => s.close() }) })
++    r
++}
++
++/// The same for one of several pages, each on a task of its own. Their settings come from `host_paths`, which only the
++/// program's first task may ask.
++pub fn with_io_on_worker<R>(settings: net.Config, desk: std.sync.Shared<std.sync.Mutex<Desk>>, body: (move net.Handle) -> R) -> R
++    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, std.sys.Process } {
++    let desks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Desk>>>()
++    desks.push_linear(desk.share())
++    let r = with_io_sharing(settings, desks, { => () }, { move io, move _nothing => body(move io) })
++    Vec.drain_with(move desks, { move d => d.release_mutex_with({ move s => s.close() }) })
++    r
+ }
+ 
+-/// The same for a task that isn't the program's first. Its settings come from `host_paths`, which only that one may ask.
+-pub fn with_io_on_worker<T: std.Storable,R>(settings: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
++priv fn with_io_sharing<T: std.Storable,R>(settings: net.Config, desk: Vec<std.sync.Shared<std.sync.Mutex<Desk>>>, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
+     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, std.sys.Process } {
+     let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+     let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+@@ -187,7 +202,7 @@ pub fn with_io_on_worker<T: std.Storable,R>(settings: net.Config, prepare: () ->
+     let boot: std.sync.Channel<net.Boot> = std.sync.Channel.unbounded()
+     let tx = cmds.sink()
+     let r = scope {
+-        let t = fork { run(settings, cmds, evs_in, boot) }
++        let t = fork { run_sharing(settings, desk, cmds, evs_in, boot) }
+         let prepared = prepare()
+         // `run` always sends this, whatever went wrong.
+         let b = match move (try boot.recv()) { .Ok(b) => b, .Err(_) => net.Boot.disabled(0.0, [0u8; 32]) }
+@@ -212,6 +227,23 @@ pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync
+     let _ = run_cycle(config, cmds, events, boot, .None)
+ }
+ 
++priv fn run_sharing(config: net.Config, desk: Vec<std.sync.Shared<std.sync.Mutex<Desk>>>, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>)
++    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
++    match move (try io_open(config, events, boot)) {
++        .Ok(io) => {
++            let left = io
++            for i in 0..desk.len_linear() { left.desk.push_linear(desk[i].share()) }
++            io_loop(mut left, cmds)
++            left.close()
++        }
++        .Err(e) => {
++            let bell: Option<net.Bell> = .None
++            refuse_all(cmds, events, bell, "$e")
++            net.drop_bell(move bell)
++        }
++    }
++}
++
+ /// A long-lived thread can run consecutive jobs, never a shared Io.
+ /// Report failed boot or poller shutdown to the process supervisor.
+ /// `bell` is for a page that waits on a poller of its own.
+@@ -272,7 +304,7 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
+         config: config.clone(), events: events.share(), bell: .None, poller: move opened
+         jobs: [], free_jobs: [], ids: Map.new()
+         groups: [], group_of: std.SecureMap.with_key(sip), dirty: []
+-        conns: Vec.new_linear<Conn>(), free_conns: [], open: 0
++        conns: Vec.new_linear<Conn>(), desk: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Desk>>>(), free_conns: [], open: 0
+         dns: blank_dns(sip), lookups: Vec.new_linear<DnsWait>()
+         roots: [], root_checks: Vec.new_linear<RootCheck>()
+         jar: Jar.new(), cache: Cache.new(config.cache_bytes, config.cache_dir), sockets: []
+@@ -307,11 +339,12 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
+ }
+ 
+ pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
+-    for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
+-    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
++    for i in 0..io.conns.len_linear() { if !io.conn_lend(i.to_u32()) { io.conn_shut(i.to_u32(), true) } }
++    let Io { events, bell, poller, conns, desk, lookups, root_checks, font_lock, .. } = move io
+     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
+     Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
+     Vec.drain_with(move conns, { move c => c.discard() })
++    Vec.drain_with(move desk, { move d => d.release_mutex_with({ move s => s.close() }) })
+     Vec.drain_with(move lookups, { move l => { let DnsWait { fd, .. } = move l; Vec.drain_with(move fd, { move f => std.sys.Net.close_quiet(move f) }) } })
+     let _ = try std.sys.Poll.close(mut poller)
+     events.release()
+--- /dev/null
++++ b/pkg/netio/pool.blood
+@@ -0,0 +1,140 @@
++/// Connections that no page is using, for the next page of the same site.
++///
++/// Only for a process that does the network of several pages (`with_io_on_worker`). A page's thread owns the connections
++/// it uses. One that has been idle for a moment, or is left when the page ends, waits here for whoever needs it next.
++///
++/// A connection stays with the site in the address bar that it was opened under: a server must not see by its
++/// connections that the same person is on two sites.
++///
++/// After Bloodscape's `pkg/netio/pool.blood` (MIT licence), without what it shares besides connections.
++namespace net
++
++/// How long a page keeps a connection to itself after its last answer.
++priv const LEND_NS: u64 = 250_000_000
++const SPARE_MAX: u64 = 32
++
++/// A connection nobody uses, and until when it is kept. `key` is its group's.
++struct Spare { key: str, site: str, until_ns: u64, conn: Conn }
++
++fn Spare.discard(move s: Spare) needs { std.sys.Net } {
++    let Spare { conn, .. } = move s
++    conn.discard()
++}
++
++pub linear struct Desk { priv spare: Vec<Spare> }
++
++pub fn Desk.new() -> Desk { Desk { spare: Vec.new_linear<Spare>() } }
++
++pub fn Desk.close(move d: Desk) needs { std.sys.Net } {
++    let Desk { spare } = move d
++    Vec.drain_with(move spare, { move s => s.discard() })
++}
++
++/// How many connections wait.
++pub fn Desk.waiting(d: Desk) -> u64 { d.spare.len_linear() }
++
++/// Close what has waited too long.
++priv fn Desk.sweep(mut d: Desk, now: u64) needs { std.sys.Net } {
++    let i: u64 = 0
++    while i < d.spare.len_linear() {
++        if d.spare[i].until_ns > now { i += 1; continue }
++        if move d.spare.try_remove(i) is .Some(s) { s.discard() }
++    }
++}
++
++fn Desk.put(mut d: Desk, mut from: Vec<Spare>, now: u64) needs { std.sys.Net } {
++    d.sweep(now)
++    while move (try from.pop_linear()) is .Ok(s) {
++        // The oldest goes first.
++        if d.spare.len_linear() >= SPARE_MAX && move d.spare.try_remove(0) is .Some(old) { old.discard() }
++        d.spare.push_linear(move s)
++    }
++}
++
++/// None or one: the one used last, which its server has most likely not closed.
++fn Desk.take(mut d: Desk, key: str, site: str, now: u64) -> Vec<Spare> needs { std.sys.Net } {
++    d.sweep(now)
++    let out = Vec.new_linear<Spare>()
++    let i = d.spare.len_linear()
++    while i > 0 {
++        i -= 1
++        if d.spare[i].key != key || d.spare[i].site != site { continue }
++        if move d.spare.try_remove(i) is .Some(s) { out.push_linear(move s) }
++        break
++    }
++    out
++}
++
++/// Whether this thread has others to share with, and connections like theirs.
++priv fn Io.shares(io: Io) -> bool {
++    !io.desk.is_empty_linear() && !io.config.insecure && io.config.ca_files.is_empty() && io.config.host_rules == ""
++}
++
++/// Which site's page a connection has served. One that served two stays with its page.
++pub fn Io.note_site(mut io: Io, c: u64, j: u32) {
++    if !io.shares() { return }
++    let ji = j.to_u64()
++    let site = cookie_site(cookie_top(io.jobs[ji].req, io.jobs[ji].url))
++    if site.is_empty() { io.conns[c].mixed = true; return }
++    if io.conns[c].site.is_empty() { io.conns[c].site = move site } else if io.conns[c].site != site { io.conns[c].mixed = true }
++}
++
++/// An open connection that carries nothing, and whose history is one site's.
++priv fn Io.conn_spare(io: Io, c: u64) -> bool {
++    if !io.shares() { return false }
++    let x: view Conn = io.conns[c]
++    x.live && x.stage == .Ready && x.via == .Direct && x.group != NONE && x.ws == NONE && x.used && !x.mixed && !x.site.is_empty()
++        && x.job == NONE && x.streams.is_empty() && !x.drain && x.draining == 0 && !x.writing
++        && x.rx.is_empty() && x.mid.is_empty() && x.tx.is_empty() && !x.fd.is_empty_linear()
++        && x.outer.is_empty() && (!x.secure || !x.inner.is_empty()) && (x.h2.is_empty() || !x.h2[0].draining())
++}
++
++/// How long an unused connection stays with this page.
++pub fn Io.idle_ns(io: Io, c: u64) -> u64 { if io.conn_spare(c) { LEND_NS } else { IDLE_NS } }
++
++/// Give a connection up for others to use. `false` when it isn't one for that.
++pub fn Io.conn_lend(mut io: Io, ci: u32) -> bool needs { std.sys.Net, std.sys.Poll } {
++    let c = ci.to_u64()
++    if !io.conn_spare(c) { return false }
++    if (try std.sys.Poll.deregister_fd(mut io.poller, io.conns[c].fd[0].borrow())).is_err() { return false }
++    let gen = io.conns[c].gen
++    let conn = std.mem.replace(mut io.conns[c], Conn.gone(gen))
++    let g = conn.group
++    let one = Vec.new_linear<Spare>()
++    one.push_linear(Spare { key: io.groups[g.to_u64()].key.clone(), site: conn.site.clone(), until_ns: io.now + IDLE_NS, conn: move conn })
++    let now = io.now
++    io.desk[0].with_mutex({ mut d => d.put(mut one, now) })
++    Vec.drain_with(move one, { move s => s.discard() })
++    io.conn_gone(ci, g)
++    true
++}
++
++/// Take over a connection that another page left, for job `j` of group `g`. `false` when there is none.
++pub fn Io.conn_borrow(mut io: Io, g: u32, j: u32) -> bool
++    needs { std.sys.Net, std.sys.Poll } {
++    let gi = g.to_u64()
++    if !io.shares() || io.groups[gi].old_way { return false }
++    let ji = j.to_u64()
++    let site = cookie_site(cookie_top(io.jobs[ji].req, io.jobs[ji].url))
++    if site.is_empty() { return false }
++    let key = io.groups[gi].key.clone()
++    let now = io.now
++    let got = io.desk[0].with_mutex({ mut d => d.take(key, site, now) })
++    let found = false
++    while move (try got.pop_linear()) is .Ok(s) {
++        let Spare { conn, .. } = move s
++        let ci = io.conn_place(move conn, g)
++        let c = ci.to_u64()
++        io.conns[c].deadline_ns = io.now + IDLE_NS
++        io.soon(io.conns[c].deadline_ns)
++        io.groups[gi].proto = if io.conns[c].h2.is_empty() { .H1 } else { .H2 }
++        found = true
++        let token = conn_token(ci, io.conns[c].gen, MAIN_ATTEMPT)
++        if (try std.sys.Poll.register_fd(mut io.poller, io.conns[c].fd[0].borrow(), token, std.sys.Interest.of(.Readable))).is_err() {
++            io.conn_shut(ci, false)
++        }
++        // Should the server have closed it meanwhile, the request goes again over a new one, as with any used connection.
++    }
++    Vec.drain_with(move got, { move s => s.discard() })
++    found
++}
+--- /dev/null
++++ b/pkg/netio/pool_tests.blood
+@@ -0,0 +1,28 @@
++namespace net
++
++priv fn waits(key: str, site: str, until: u64) -> Spare {
++    Spare { key: own(key), site: own(site), until_ns: until, conn: Conn.gone(0) }
++}
++
++test "a connection only goes to the same server under the same site, and not for ever" {
++    provide { std.sys.Host } {
++        let d = Desk.new()
++        let some = Vec.new_linear<Spare>()
++        some.push_linear(waits("https://cdn.test:443", "a.test", 100))
++        some.push_linear(waits("https://cdn.test:443", "b.test", 200))
++        d.put(mut some, 0)
++        Vec.drain_with(move some, { move s => s.discard() })
++        for (key, site, now, many) in [("https://cdn.test:443", "c.test", 0u64, 0u64), ("http://cdn.test:80", "a.test", 0, 0), ("https://cdn.test:443", "a.test", 100, 0), ("https://cdn.test:443", "b.test", 100, 1), ("https://cdn.test:443", "b.test", 100, 0)] {
++            let got = d.take(key, site, now)
++            assert got.len_linear() == many
++            Vec.drain_with(move got, { move s => s.discard() })
++        }
++        assert d.waiting() == 0
++        let all = Vec.new_linear<Spare>()
++        for i in 0u64..SPARE_MAX + 5 { all.push_linear(waits("k", "s", 1000 + i)) }
++        d.put(mut all, 0)
++        Vec.drain_with(move all, { move s => s.discard() })
++        assert d.waiting() == SPARE_MAX
++        d.close()
++    }
++}
+--- a/pkg/netio/wire.blood
++++ b/pkg/netio/wire.blood
+@@ -58,6 +58,7 @@ pub fn Io.dispatch(mut io: Io, g: u32)
+         if pick != NONE {
+             io.groups[gi].waiting.remove(best) ?? 0
+             io.jobs[j.to_u64()].conn = pick
++            io.note_site(pick.to_u64(), j)
+             if io.config.trace_transport {
+                 io.jobs[j.to_u64()].sent_ns = io.now
+                 io.jobs[j.to_u64()].reused = io.conns[pick].dispatched
+@@ -79,6 +80,7 @@ pub fn Io.dispatch(mut io: Io, g: u32)
+         if io.open >= MAX_SOCKETS {
+             if !io.shut_idle() { return }
+         }
++        if io.groups[gi].direct && !io.groups[gi].waiting.is_empty() && io.conn_borrow(g, io.groups[gi].waiting[0]) { continue }
+         let host = io.groups[gi].host.clone()
+         let secure = io.groups[gi].secure
+         if secure || (io.config.proxy_to(secure) is .Some(p) && p.scheme == "https") { io.load_roots() }
+@@ -324,7 +326,7 @@ priv fn Io.h1_done(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
+     io.conns[c].reading = .Head
+     if j != NONE { io.jobs[j.to_u64()].conn = NONE }
+     if io.conns[c].reuse && io.conns[c].tx.is_empty() {
+-        io.conns[c].deadline_ns = io.now + IDLE_NS
++        io.conns[c].deadline_ns = io.now + io.idle_ns(c)
+         io.soon(io.conns[c].deadline_ns)
+         if io.conns[c].group != NONE { io.touch(io.conns[c].group) }
+     } else { io.conn_shut(ci, true) }
+@@ -339,7 +341,7 @@ pub fn Io.h2_job(io: Io, c: u64, stream: u32) -> u32 {
+ pub fn Io.h2_forget(mut io: Io, c: u64, stream: u32) {
+     io.conns[c].streams.retain({ s => s.0 != stream })
+     if io.conns[c].streams.is_empty() {
+-        io.conns[c].deadline_ns = io.now + IDLE_NS
++        io.conns[c].deadline_ns = io.now + io.idle_ns(c)
+         io.soon(io.conns[c].deadline_ns)
+     }
+     if io.conns[c].group != NONE { io.touch(io.conns[c].group) }
