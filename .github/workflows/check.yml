@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  ENGINE_COMMIT: f0302b6f00984a7d9acc06bffe0abf56ca9d5ffa
+  ENGINE_COMMIT: 458dd8ecd1fd1637537a2d62af7469ce293a28ad
 
 jobs:
   check:

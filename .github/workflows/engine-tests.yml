@@ -28,8 +28,8 @@ permissions:
   contents: read
 
 env:
-  # Blood Browser v0.1.14. The commit is pinned, because a tag can be moved.
-  ENGINE_COMMIT: f0302b6f00984a7d9acc06bffe0abf56ca9d5ffa
+  # Blood Browser after v0.1.14, of 2 January 2027. The commit is pinned, because a tag can be moved.
+  ENGINE_COMMIT: 458dd8ecd1fd1637537a2d62af7469ce293a28ad
 
 jobs:
   test:
