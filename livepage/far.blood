@@ -244,7 +244,7 @@ fn with_far_io(from: i32, to: i32, body: (move net.Handle) -> ()) -> bool needs 
     let tx = asks.sink()
     scope {
         let hearing = fork { hear(from, heard) }
-        let asking = fork { ask(to, asks) }
+        let asking = fork { ask(to, asks, heard) }
         body(net.Handle.make(move tx, move news, net.Boot.far(hello.offline, hello.ms, hello.ns, seed)))
         // The body closed its handle, which says `Quit`. Then the pipe closes, the other side ends, and so does the hearing.
         std.tasks.Task.join_ok(move asking)
@@ -265,11 +265,16 @@ fn hear(from: i32, to: std.sync.Sink<net.Event>) needs { Native } {
     let _ = Native.close_pipe(from)
 }
 
-fn ask(to: i32, asks: std.sync.Channel<net.Cmd>) needs { Native } {
+fn ask(to: i32, asks: std.sync.Channel<net.Cmd>, heard: std.sync.Sink<net.Event>) needs { Native } {
     let o = std.bytes.Bytes.new()
     while move (try asks.recv()) is .Ok(c) {
         if c is .Quit { break }
-        let .Some(a) = Ask.of(move c) else { continue }
+        let asked = match c { .ReadFile { id, .. } | .ReadUpload { id, .. } | .LoadCache { id, .. } => id.raw, _ => 0 }
+        let .Some(a) = Ask.of(move c) else {
+            // Somebody waits for this one.
+            if asked != 0 { let _ = heard.send(.Failed { id: net.ReqId { raw: asked }, kind: .NotFound, message: "pages open no files" }) }
+            continue
+        }
         o.clear()
         put_ask(mut o, a)
         if !pour(to, o.view_of()) { break }

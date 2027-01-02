@@ -1,3 +1,25 @@
+--- a/pkg/engine/web/geom_boxes.blood
++++ b/pkg/engine/web/geom_boxes.blood
+@@ -322,7 +322,7 @@ priv fn local_height(mut h:Host,n:base.NodeId,id:u32) -> Option<f32> {
+     // On the first read a nonvisual job may not have started indexing.
+     // Use the full layout's fonts_ready and retry loop in that case.
+     if h.font.phase is .Listing | .Indexing ||
+-        h.font.phase is .Off && h.io.waker is .Some(_) || h.db.has_pending_fonts() { return .None }
++        h.font.phase is .Off && h.io.connected() || h.db.has_pending_fonts() { return .None }
+     let cache: view RowReads = h.view.row_reads
+     if cache.version == h.doc.version && cache.pass == h.view.style_pass &&
+         cache.fonts == h.db.version && cache.scale == h.o.scale && cache.viewport == h.view.size {
+--- a/pkg/engine/web/images_decide.blood
++++ b/pkg/engine/web/images_decide.blood
+@@ -10,7 +10,7 @@
+ namespace web
+ 
+ /// Whether images are loaded at all when scripts ask: for a picture, or because a script can wait for `load`.
+-priv fn pictures_wanted(h: Host) -> bool { h.o.visuals || (h.o.scripts && h.io.waker.is_some()) }
++priv fn pictures_wanted(h: Host) -> bool { h.o.visuals || (h.o.scripts && h.io.connected()) }
+ 
+ /// Whether `n` belongs to the page: not to a document that a script made, nor to what a `<template>` holds.
+ priv fn of_page(d: dom.Document, n: base.NodeId) -> bool {
 --- a/pkg/engine/web/loader_fonts.blood
 +++ b/pkg/engine/web/loader_fonts.blood
 @@ -88,6 +88,9 @@ pub struct FontWant { pub id: fonts.WebId, pub sources: Vec<FontSource>, pub at:
@@ -10,6 +32,75 @@
  /// Ask what fonts the system has on first demand.
  pub fn Host.start_fonts(mut h: Host) {
      if !(h.font.phase is .Off) { return }
+@@ -258,7 +261,7 @@ pub fn Host.fonts_ready(mut h: Host) {
+     // Nonvisual jobs do not start an index at open. A geometry or canvas
+     // measurement is the first point they need real faces. Offline JS heaps
+     // have no I/O thread and must not wait on their dummy channel.
+-    if h.font.phase is .Off && h.io.waker is .Some(_) { h.start_fonts() }
++    if h.font.phase is .Off && h.io.connected() { h.start_fonts() }
+     if !(h.font.phase is .Listing | .Indexing) { return }
+     h.clock.start()
+     wait_fonts(mut h, true)
+@@ -312,7 +315,7 @@ pub fn Host.load_wanted_fonts(mut h: Host) -> bool {
+ /// A script that measures text asks for its fonts right away, and sees those whose preload has already come: Chrome takes
+ /// them from memory within the same layout. True when text must be measured again.
+ priv fn fonts_at_hand(mut h: Host) -> bool {
+-    if !h.o.visuals || h.io.waker.is_none() || h.font.wants.is_empty() { return false }
++    if !h.o.visuals || !h.io.connected() || h.font.wants.is_empty() { return false }
+     let before: Vec<u64> = []
+     for w in h.font.wants { before.push(w.request) }
+     if !h.load_wanted_fonts() { return false }
+@@ -455,7 +458,7 @@ priv fn pending_font(h:Host) -> bool {
+ /// this document's font transfers. Never run more script, wait for an
+ /// unrelated request or extend a caller's deadline to do so.
+ pub fn Host.snapshot_fonts(mut h:Host, until:u64) {
+-    if h.io.waker.is_none() || now() >= until { return }
++    if !h.io.connected() || now() >= until { return }
+     if h.font.wants.is_empty() && !h.view.sheets_dirty && !has_face_rules(h.view) { return }
+     let stop = std.num.min(until,deadline_in(250))
+     for _round in 0..4 {
+--- a/pkg/engine/web/storage_area.blood
++++ b/pkg/engine/web/storage_area.blood
+@@ -142,7 +142,7 @@ pub fn Host.set_local_storage(mut h: Host, origin: str, items: Vec<(str, str)>)
+ /// Preserve all unrelated responses in FIFO order, including events for
+ /// pending page resources. An offline test realm has no cookie authority.
+ priv fn cookies(mut h: Host, line: str) -> str {
+-    if h.io.waker.is_none() { return "" }
++    if !h.io.connected() { return "" }
+     if line != "" { h.tools.cookie_turns += 1 }
+     let id = h.io.fresh_id()
+     let top = request_client(h,frame_top(h,h.at))
+--- a/pkg/engine/web/storage_notify.blood
++++ b/pkg/engine/web/storage_notify.blood
+@@ -73,7 +73,7 @@ priv fn storage_file(session: str, origin: str) -> str {
+     "storage-${std.enc.hex_str(hash)}.json"
+ }
+ priv fn storage_load(mut h: Host, name: str) -> StorageData {
+-    if name.is_empty() || h.io.waker.is_none() { return StorageData {} }
++    if name.is_empty() || !h.io.connected() { return StorageData {} }
+     let id = h.io.local_id()
+     h.io.send(.LoadCache { id, name: base.own(name) })
+     let stop = std.num.min(h.deadline, now() + 2000000000)
+@@ -104,7 +104,7 @@ priv fn storage_encode(data: StorageData) -> Vec<u8> {
+     std.bytes.of_str(std.json.encode(words))
+ }
+ priv fn storage_flush(h: Host) {
+-    if h.platform.session_name.is_empty() || h.io.waker.is_none() { return }
++    if h.platform.session_name.is_empty() || !h.io.connected() { return }
+     for area in h.platform.areas {
+         if area.dirty && !area.file.is_empty() {
+             h.io.send(.SaveCache { name: area.file.clone(), bytes: storage_encode(area.data) })
+--- a/pkg/engine/web/win_global.blood
++++ b/pkg/engine/web/win_global.blood
+@@ -149,7 +149,7 @@ pub fn NavigatorConcurrentHardware_hardware_concurrency(rt: js.Runtime) -> u64 {
+ /// Whether a program controls this page: https://w3c.github.io/webdriver/#interface.
+ pub fn NavigatorAutomationInformation_webdriver(rt: js.Runtime) -> bool { rt.host.tools.on && rt.host.tools.automated }
+ pub fn Navigator_max_touch_points(rt: js.Runtime) -> i32 { if rt.host.tools.touch { rt.host.tools.max_touch_points } else { 0 } }
+-pub fn NavigatorCookies_cookie_enabled(rt: js.Runtime) -> bool { rt.host.io.waker.is_some() }
++pub fn NavigatorCookies_cookie_enabled(rt: js.Runtime) -> bool { rt.host.io.connected() }
+ pub fn NavigatorPlugins_java_enabled() -> bool { false }
+ pub fn NavigatorPlugins_pdf_viewer_enabled() -> bool { false }
+ 
 --- a/pkg/engine/web/win_popup.blood
 +++ b/pkg/engine/web/win_popup.blood
 @@ -261,6 +261,20 @@ priv fn open_apart(mut h: Host, url: str, quiet: bool, name: str, alone: bool =
@@ -33,6 +124,28 @@
  priv fn take_opening(mut h: Host, doc: u32) -> Option<net.Request> {
      for top in mut h.tops {
          if top.doc == doc && top.submission.is_some() { return std.mem.take(mut top.submission) }
+--- a/pkg/engine/web/worker_load.blood
++++ b/pkg/engine/web/worker_load.blood
+@@ -79,7 +79,7 @@ priv fn worker_text(mut h: Host, address: str, kind: WorkerLoad, waiting: (mut H
+         if b.data.len() > 8388608 || !worker_mime(kind,essence(b.mime)) { return .None }
+         return .Some(WorkerText { source:std.text.from_utf8_lossy(b.data) })
+     }
+-    if h.io.waker.is_none() || !(url.starts_with("https://") || url.starts_with("http://")) { return .None }
++    if !h.io.connected() || !(url.starts_with("https://") || url.starts_with("http://")) { return .None }
+     if kind is .Entry && fetch_origin(url) != origin { return .None }
+     if kind is .Classic && origin.starts_with("https:") && url.starts_with("http:") { return .None }
+     let credentials: net.Credentials = if kind is .Classic { .Include }
+--- a/pkg/engine/web/worker_runtime.blood
++++ b/pkg/engine/web/worker_runtime.blood
+@@ -392,7 +392,7 @@ priv fn receive_worker(mut rt: js.Runtime, id: u32) needs { jsjit.RunGenerated }
+     }
+     if rt.host.platform.workers[ix].stopped && rt.host.at == rt.host.platform.workers[ix].doc { return }
+     if mail.kind is .Start {
+-        if !rt.host.platform.workers[ix].fetched && rt.host.io.waker.is_some() && (rt.host.doc.url.starts_with("https://") || rt.host.doc.url.starts_with("http://")) {
++        if !rt.host.platform.workers[ix].fetched && rt.host.io.connected() && (rt.host.doc.url.starts_with("https://") || rt.host.doc.url.starts_with("http://")) {
+             fetch_worker(mut rt.host,ix)
+             return
+         }
 --- a/pkg/net/csp_origin.blood
 +++ b/pkg/net/csp_origin.blood
 @@ -1,7 +1,7 @@
@@ -197,18 +310,55 @@
  pub struct Proxy {
      /// An invalid inherited proxy must fail closed if selected.
      pub invalid: bool = false
-@@ -455,6 +463,11 @@ pub fn Boot.make(move waker: std.sys.Waker, epoch_ms: f64, epoch_ns: u64, seed:
+@@ -428,6 +436,8 @@ pub linear struct Handle {
+     pub tx: std.sync.Sink<Cmd>
+     pub rx: std.sync.Channel<Event>
+     pub waker: Option<std.sys.Waker>
++    /// The network is another process's, which hears of commands by itself.
++    pub far: bool = false
+     /// Whoever decides about requests gets a message for each. See `judge.blood`.
+     pub judge: Option<std.sync.Sink<Vec<u8>>> = .None
+     /// What a person records of a page that doesn't work. See `judge.blood`.
+@@ -446,6 +456,7 @@ pub linear struct Handle {
+ pub linear struct Boot {
+     pub offline: bool = true
+     pub waker: Option<std.sys.Waker>
++    pub far: bool = false
+     pub epoch_ms: f64
+     pub epoch_ns: u64
+     pub seed: [u8; 32]
+@@ -455,14 +466,19 @@ pub fn Boot.make(move waker: std.sys.Waker, epoch_ms: f64, epoch_ns: u64, seed:
      Boot { offline: false, waker: .Some(move waker), epoch_ms, epoch_ns, seed }
  }
  
 +/// For a network that another process does: what it said about time, and the random numbers it gave.
 +pub fn Boot.far(offline: bool, epoch_ms: f64, epoch_ns: u64, seed: [u8; 32]) -> Boot {
-+    Boot { offline, waker: .None, epoch_ms, epoch_ns, seed }
++    Boot { offline, waker: .None, far: true, epoch_ms, epoch_ns, seed }
 +}
 +
  pub fn Boot.release(move b: Boot) {
      let Boot { waker, .. } = move b
      if move waker is .Some(w) { w.release() }
+ }
+ 
+ pub fn Handle.make(move tx: std.sync.Sink<Cmd>, move rx: std.sync.Channel<Event>, move b: Boot) -> Handle {
+-    let Boot { offline, waker, epoch_ms, epoch_ns, seed } = move b
+-    Handle { offline, tx: move tx, rx: move rx, waker: move waker, next_id: 0, epoch_ms, epoch_ns, seed }
++    let Boot { offline, waker, far, epoch_ms, epoch_ns, seed } = move b
++    Handle { offline, far, tx: move tx, rx: move rx, waker: move waker, next_id: 0, epoch_ms, epoch_ns, seed }
+ }
+ 
+ /// Send a command and wake the I/O thread. Nothing happens once that thread has gone.
+@@ -471,6 +487,9 @@ pub fn Handle.send(h: Handle, move c: Cmd) {
+     if h.waker is .Some(w) { w.wake() }
+ }
+ 
++/// Whether anybody does what it is told. Without a network it answers nothing.
++pub fn Handle.connected(h: Handle) -> bool { h.far || h.waker.is_some() }
++
+ pub fn Handle.fresh_id(mut h: Handle) -> ReqId {
+     h.next_id += 1
+     ReqId { raw: h.next_id }
 --- a/pkg/netio/io.blood
 +++ b/pkg/netio/io.blood
 @@ -175,7 +175,12 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R

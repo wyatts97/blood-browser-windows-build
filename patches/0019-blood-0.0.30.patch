@@ -2272,6 +2272,37 @@
          Dep { name: "paint" }, Dep { name:"raster" }, Dep { name:"image",source:.Blood }
          Dep { name: "layout" }, Dep { name: "fonts" }
      ]
+--- a/tests/test262/package.blood
++++ b/tests/test262/package.blood
+@@ -1,7 +1,7 @@
+ Package {
+     name: "jsprobe"
+     entry: "jsprobe.main"
+-    caps: [.Fs, .Stdio, .Env, .Scheduler]
++    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+     ffi: Ffi {}
+     deps: [Dep { name: "jsjit", allow_ffi: true }, Dep { name: "engine" }, Dep { name: "net" }]
+ }
+--- a/tests/test262/parse.blood
++++ b/tests/test262/parse.blood
+@@ -2,7 +2,7 @@
+ /// little endian u32 length, source bytes. Never execute the input.
+ namespace parsecheck
+ 
+-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
++pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+     let args = std.os.args()
+     assert std.mem.size_of<js.ast.Node>() <= 24
+     let b = std.sys.Fs.read(args[1])?
+@@ -35,7 +35,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+     }
+ }
+ 
+-priv fn dump(a: js.ast.Program) needs { std.sys.Host } fails { std.sys.IoError } {
++priv fn dump(a: js.ast.Program) needs { std.sys.Stdio } fails { std.sys.IoError } {
+     let out = std.bytes.Bytes.new()
+     out.push_str("body ${a.body}\n")
+     for i in 0..a.nodes.len() {
 --- a/workspace.blood
 +++ b/workspace.blood
 @@ -21,9 +21,9 @@ Workspace {

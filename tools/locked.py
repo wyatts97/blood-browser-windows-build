@@ -17,7 +17,7 @@ document.cookie = 'theme=grey';
 const d = new Date(2027, 6, 1), x = c.getContext('2d'), w = f => { x.font = '40px ' + f; return Math.round(x.measureText('Wide words').width) };
 crypto.randomUUID();
 const fixed = [d.getTimezoneOffset(), Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language, navigator.hardwareConcurrency,
-  w('Arial'), w('Georgia'), w('Consolas'), x.measureText('\\u4e2d\\u6587').width > 0, isSecureContext].join(' ');
+  w('Arial'), w('Georgia'), w('Consolas'), x.measureText('\\u4e2d\\u6587').width > 0, isSecureContext, navigator.cookieEnabled, document.cookie].join(' ');
 fetch('/big').then(r => r.arrayBuffer()).then(b => { document.title = 'done ' + b.byteLength + ' ' + fixed });
 </script>"""
 WHO = b"<title>none</title><script>document.title='who '+(document.cookie||'nobody')</script>"
@@ -76,7 +76,8 @@ def main():
                 print(f"{way}: {took:6.3f} s, {page.frames} pictures, MB {'+'.join(sizes):8} {title[:110]!r} {page.process.poll() or ''}")
                 titles.setdefault(address, set()).add(title)
                 page.send(QUIT)
-                page.process.stdin.close()
+                with page.lock:
+                    page.process.stdin.close()
                 try:
                     page.process.wait(5)
                 except Exception:
@@ -84,6 +85,7 @@ def main():
                     titles["ends"] = {1, 2}
                     page.process.kill()
     bad = [t for t in titles.values() if len(t) != 1] or [t for t in titles.values() if not next(iter(t)).startswith(("done", "Cat"))]
+    bad += [t for t in titles[site + "/"] if "true true theme=grey" not in t]
     print("FAILED: " + str(bad) if bad else "All ways give the same page.")
     return 1 if bad else 0
 

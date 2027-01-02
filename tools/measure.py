@@ -134,6 +134,8 @@ class Page:
 
     def send(self, kind, body=b""):
         with self.lock:
+            if self.process.stdin.closed:
+                return
             self.process.stdin.write(struct.pack("<IB", len(body) + 1, kind) + body)
             self.process.stdin.flush()
 
