@@ -1,0 +1,142 @@
+/// The network process: one for all pages of a window. It has the connections, the cookies, the cache and the fonts, and
+/// does what the processes of pages ask over their pipes (`far.blood`).
+///
+/// Usage: livepage network. The window writes two numbers of eight bytes for each new page: the pipe to hear it on and
+/// the pipe to answer on, which the window has already put in this process. When the window goes, so does this.
+namespace livepage
+
+/// Events that a page's loop sends itself, by number. The page's own numbers start at 1 and never get there.
+const CHANGES: net.ReqId = net.ReqId { raw: 0x7fff_ffff_ffff_fff0 }
+
+/// A cookie as the last page left it, and the turn in which that was.
+struct Kept { cookie: net.Cookie, turn: u64 }
+
+/// The cookies all pages share. Each page's thread has a jar of its own. It tells what changed and takes what others did,
+/// before anything that may send cookies.
+struct Jar { kept: std.Map<str, Kept>, turn: u64 }
+
+fn Jar.learn(mut j: Jar, changes: [net.Cookie]) {
+    if changes.is_empty() { return }
+    j.turn += 1
+    // One that is gone stays as one that expired, for those who still have it.
+    for c in changes { j.kept.insert(cookie_key(c), Kept { cookie: c.clone(), turn: j.turn }) }
+}
+
+/// What changed after turn `since`, and the turn now.
+fn Jar.news(j: Jar, since: u64) -> (Vec<net.Cookie>, u64) {
+    let out: Vec<net.Cookie> = []
+    if since < j.turn { j.kept.for_each { _k, c => if c.turn > since { out.push(c.cookie.clone()) } } }
+    (move out, j.turn)
+}
+
+fn run_network() needs { std.sys.Host, std.tasks.Tasks, Native, jsjit.RunGenerated } {
+    let config = net.host_paths(net.Config { allow_file: false, cache_bytes: CACHE_BYTES })
+    let jar = std.sync.Shared.new_mutex(Jar { kept: std.Map.new(), turn: 0 })
+    scope {
+        let pages = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        pages.push_linear(fork { index_fonts(config) })
+        let b = std.bytes.Bytes.new()
+        while read_exactly(mut b, 16) {
+            let from = pipe(std.bytes.load_u64_le(b.view_of(), 0), false)
+            let to = pipe(std.bytes.load_u64_le(b.view_of(), 8), true)
+            if from < 0 || to < 0 { continue }
+            pages.push_linear(fork { serve_page(config, from, to, jar) })
+        }
+        // The window has gone. Its pages can't outlive it, and nothing here is worth waiting for.
+        Native.leave(0)
+        Vec.drain_with(move pages, { move t => std.tasks.Task.join_ok(move t) })
+    }
+    std.sync.Shared.release_mutex(move jar)
+}
+
+/// One page's network, until the page goes.
+fn serve_page(config: net.Config, from: i32, to: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, Native } {
+    net.with_io_on_worker(config, { => () }, { move io, move _nothing => {
+        let asked = io.rx.sink()
+        scope {
+            let hearing = fork { hear_page(from, asked) }
+            answer_page(mut io, to, jar)
+            // Closes the page's pipe first, so that a page that still talks hears that it is over.
+            let _ = Native.close_pipe(to)
+            io.close()
+            std.tasks.Task.join_ok(move hearing)
+        }
+        asked.release()
+    } })
+}
+
+fn hear_page(from: i32, to: std.sync.Sink<net.Event>) needs { Native } {
+    while next_frame(from) is .Some(frame) { let _ = to.send(.WsMessage { id: net.WIRE, text: false, bytes: move frame }) }
+    let _ = to.send(.WsMessage { id: net.WIRE, text: false, bytes: [] })
+    let _ = Native.close_pipe(from)
+}
+
+fn answer_page(mut io: net.Handle, to: i32, jar: std.sync.Shared<std.sync.Mutex<Jar>>) needs { Native } {
+    let o = std.bytes.Bytes.new()
+    let hello = std.buf.new<u8>()
+    let seed: Vec<u8> = []
+    for i in 0u64..32 { seed.push(io.seed[i]) }
+    Greeting { ms: io.epoch_ms, ns: io.epoch_ns, seed: move seed, offline: io.offline }.pack(mut hello)
+    put_frame(mut o, PACKED, hello.view_of())
+    if !pour(to, o.view_of()) { return }
+    io.send(.WatchCookies)
+    let turn: u64 = 0
+    let fonts: std.Map<str, bool> = std.Map.new()
+    loop {
+        let .Some(e) = io.next(HOUR) else { if io.rx.is_closed() { return } else { continue } }
+        match move e {
+            .WsMessage { id, bytes, .. } if id == net.WIRE => {
+                // The page has gone, or something else talks in its place.
+                let .Some(a) = read_ask(bytes) else { return }
+                let sets = match a { .Cookie { set, .. } => !set.is_empty(), _ => false }
+                let font: Option<net.ReqId> = match a { .ReadFont { id, .. } => .Some(id), _ => .None }
+                if a is .Start { .. } | .Cookie { .. } | .WsOpen { .. } {
+                    let (news, now) = std.sync.Shared.with_mutex(jar, { j => j.news(turn) })
+                    turn = now
+                    if !news.is_empty() { io.send(.LoadCookies(move news)) }
+                }
+                if move a.command(fonts) is .Some(c) { io.send(move c) }
+                else if font is .Some(id) {
+                    o.clear()
+                    put_body(mut o, WHOLE, id, [])
+                    if !pour(to, o.view_of()) { return }
+                }
+                if sets { io.send(.CookieChanges(CHANGES)) }
+            }
+            .CookieList { id, cookies } => { if id == CHANGES { std.sync.Shared.with_mutex(jar, { j => j.learn(cookies) }) } }
+            .CookieBatch(cookies) => std.sync.Shared.with_mutex(jar, { j => j.learn(cookies) })
+            other => {
+                let e = move other
+                let took = match e {
+                    .Head { head, .. } => head.cookies || !head.hop.is_empty()
+                    .Failed { cookies, .. } => cookies
+                    .WsOpened { .. } => true
+                    .Fonts { files, .. } => { for f in files { fonts.insert(f.path.clone(), true) }; false }
+                    _ => false
+                }
+                o.clear()
+                put_event(mut o, clean(move e))
+                if !pour(to, o.view_of()) { return }
+                if took { io.send(.CookieChanges(CHANGES)) }
+            }
+        }
+    }
+}
+const HOUR: u64 = 3_600_000_000_000
+
+/// Looks at the fonts of this computer once and keeps what they offer on the disk. Pages can't write there, so without
+/// this each of them would look for itself.
+fn index_fonts(config: net.Config)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, jsjit.RunGenerated } {
+    net.with_io_on_worker(config, { => () }, { move io, move _nothing => {
+        let p = web.Page.open(move io, web.PageOptions { standalone: true })
+        p.host.deadline = web.deadline_in(FONTS_MS)
+        let _ = p.set_content("<p>a</p>", "about:blank")
+        p.host.start_fonts()
+        let until = web.deadline_in(FONTS_MS)
+        while !p.host.fonts_indexed() && std.perf.now_ns() < until { let _ = p.pump(std.perf.now_ns() + 50 * MILLISECOND) }
+        p.close()
+    } })
+}
+const FONTS_MS: u64 = 120_000

@@ -1,0 +1,204 @@
+--- a/pkg/engine/web/loader_fonts.blood
++++ b/pkg/engine/web/loader_fonts.blood
+@@ -88,6 +88,9 @@ pub struct FontWant { pub id: fonts.WebId, pub sources: Vec<FontSource>, pub at:
+ /// One entry of `src`. `local` names an installed font instead of a URL.
+ pub struct FontSource { pub url: str, pub local: str }
+ 
++/// Every font was looked at, or the list of an earlier time still holds.
++pub fn Host.fonts_indexed(h: Host) -> bool { h.font.phase is .Ready && h.font.reading == 0 }
++
+ /// Ask what fonts the system has on first demand.
+ pub fn Host.start_fonts(mut h: Host) {
+     if !(h.font.phase is .Off) { return }
+--- a/pkg/net/csp_origin.blood
++++ b/pkg/net/csp_origin.blood
+@@ -1,7 +1,7 @@
+ /// Shared by document policy checks and the network thread before redirects.
+ namespace net
+ 
+-@derive(Eq)
++@derive(bind.Pack, Eq)
+ pub struct CspOrigin { pub scheme: str = "", pub host: str = "", pub port: str = "" }
+ 
+ priv fn csp_default_port(scheme: str) -> str {
+@@ -106,7 +106,7 @@ pub fn csp_covers(expression: str, url: std.url.Url, own: CspOrigin, redirected:
+ 
+ /// Each enforced policy must allow the origin. CSP path restrictions apply
+ /// to the initial request only. A redirect still checks scheme, host and port.
+-@derive(Eq)
++@derive(bind.Pack, Eq)
+ pub struct CspRedirectPolicy {
+     pub own: CspOrigin
+     pub sources: Vec<Vec<str>> = []
+--- a/pkg/net/protocol.blood
++++ b/pkg/net/protocol.blood
+@@ -5,44 +5,44 @@
+ /// has one place to live.
+ namespace net
+ 
+-@derive(Copy, Eq, Hash, Show)
++@derive(bind.Pack, Copy, Eq, Hash, Show)
+ pub struct ReqId { pub raw: u64 }
+ 
+ pub const FONT_CACHE: str = "fonts.idx"
+ 
+ /// What the bytes are for. Sets priority, the `Accept` and `Sec-Fetch-Dest` headers, and which
+ /// requests a caller may block (`Config.block`).
+-@derive(Copy, Eq, Hash, Show, std.Json)
++@derive(bind.Pack, Copy, Eq, Hash, Show, std.Json)
+ pub enum Dest { Document, Frame, Style, Script, Image, Font, Media, Fetch, Xhr, Worker, WebSocket, Other }
+ 
+ /// `fetch`'s `mode` and `credentials`.
+-@derive(Copy, Eq, Show)
++@derive(bind.Pack, Copy, Eq, Show)
+ pub enum Mode { Navigate, SameOrigin, NoCors, Cors }
+ 
+-@derive(Copy, Eq, Show)
++@derive(bind.Pack, Copy, Eq, Show)
+ pub enum Credentials { Omit, SameOrigin, Include }
+ 
+-@derive(Copy, Eq, Show)
++@derive(bind.Pack, Copy, Eq, Show)
+ pub enum Redirect { Follow, Error, Manual }
+ 
+ /// `fetch`'s `cache`. `Default` follows the response headers.
+-@derive(Copy, Eq, Show)
++@derive(bind.Pack, Copy, Eq, Show)
+ pub enum CacheMode { Default, NoStore, Reload, NoCache, ForceCache, OnlyIfCached }
+ 
+-@derive(std.Json, Eq)
++@derive(bind.Pack, std.Json, Eq)
+ pub struct Header { pub name: str, pub value: str }
+ 
+ /// Scheduling hint within an origin; never changes the resource type or policy.
+-@derive(Copy, Eq)
++@derive(bind.Pack, Copy, Eq)
+ pub enum Priority { High, Auto, Low }
+ 
+ /// How the asking page and the target relate, worst over a redirect chain.
+-@derive(Copy, Eq, Ord, Show)
++@derive(bind.Pack, Copy, Eq, Ord, Show)
+ pub enum SiteRel { Same, SameSite, Cross }
+ 
+ /// When inspection splits a redirect into observable hops, keep the same
+ /// CORS, cookie, total deadline and redirect-limit policy as one I/O job.
+-@derive(Copy)
++@derive(bind.Pack, Copy)
+ pub struct Chain {
+     /// Whether this request was initiated by an HTTPS document. This is separate
+     /// from CORS origin state so opaque/sandboxed and inherited clients retain it.
+@@ -70,6 +70,7 @@ pub struct FormActionPolicy {
+     pub page: u64 = 0
+ }
+ 
++@derive(bind.Pack)
+ pub struct Request {
+     pub chain: Chain = Chain {}
+     pub inspect: bool = false
+@@ -142,7 +143,7 @@ priv fn origin_field(name: str) -> bool {
+     std.text.eq_ignore_ascii_case(name, "authorization") || std.text.eq_ignore_ascii_case(name, "cookie")
+ }
+ 
+-@derive(Copy, Eq, Show)
++@derive(bind.Pack, Copy, Eq, Show)
+ pub enum ErrorKind {
+     BadUrl, Dns, Connect, Tls, Certificate, Proxy, ProxyAuth, Protocol, Timeout, TooLarge, TooManyRedirects
+     /// Refused by policy: a private address, a blocked type or host.
+@@ -151,6 +152,7 @@ pub enum ErrorKind {
+ }
+ 
+ /// Display metadata from the connection to the server, not a proxy.
++@derive(bind.Pack)
+ pub struct PeerInfo {
+     pub protocol: str
+     pub cipher: str
+@@ -164,10 +166,12 @@ pub struct PeerInfo {
+ }
+ 
+ /// Only for the traffic observer; never part of a Fetch response.
++@derive(bind.Pack)
+ pub struct WireHeaders { pub peer: Vec<PeerInfo> = [], pub revalidated: bool = false, pub sent: Vec<Header>, pub received: Vec<Header> }
+ 
+ /// Optional, anonymous network clock. Only populated for loader tracing.
+ /// All timestamps are monotonic ns; connection phases may predate a job.
++@derive(bind.Pack)
+ pub struct TransferClock {
+     pub queued: u64
+     pub opening: u64
+@@ -186,6 +190,7 @@ pub struct TransferClock {
+     pub hops: u32
+ }
+ 
++@derive(bind.Pack)
+ pub struct Head {
+     /// Final policy-filtered Referer. Synthetic responses may have no transport.
+     pub navigation_referrer: Option<str> = .None
+@@ -265,6 +270,7 @@ pub enum Cmd {
+     Quit
+ }
+ 
++@derive(bind.Pack)
+ pub struct UploadFile {
+     /// From the folder's own name on; just the name of a single file.
+     pub path: str
+@@ -273,6 +279,7 @@ pub struct UploadFile {
+     pub data: Vec<u8>
+ }
+ 
++@derive(bind.Pack)
+ pub enum Event {
+     /// A redirect that violated the submitting document's form-action policy.
+     FormViolation { id: ReqId, doc: u32, page: u64, policy: str, origin: str, report: bool }
+@@ -305,14 +312,14 @@ pub enum Event {
+ /// What to read of a font file: names, metrics and coverage of every face, or all tables of the faces at these offsets.
+ pub enum FontPart { Index, Faces(Vec<u64>) }
+ 
+-@derive(Eq)
++@derive(bind.Pack, Eq)
+ pub struct FontFile {
+     pub path: str, pub size: u64, pub mtime: i64
+     /// Worker reuse additionally requires identity and a status-change clock.
+     pub dev: u64 = 0, pub ino: u64 = 0, pub ctime: i64 = 0
+ }
+ 
+-@derive(std.Json, Eq)
++@derive(bind.Pack, std.Json, Eq)
+ pub struct Cookie {
+     /// Schemeful top-level site for a Partitioned cookie; empty for the ordinary jar.
+     pub partition: str = ""
+@@ -337,6 +344,7 @@ pub struct Cookie {
+     pub changed_value: bool = false
+ }
+ 
++@derive(bind.Pack)
+ pub struct Proxy {
+     /// An invalid inherited proxy must fail closed if selected.
+     pub invalid: bool = false
+@@ -455,6 +463,11 @@ pub fn Boot.make(move waker: std.sys.Waker, epoch_ms: f64, epoch_ns: u64, seed:
+     Boot { offline: false, waker: .Some(move waker), epoch_ms, epoch_ns, seed }
+ }
+ 
++/// For a network that another process does: what it said about time, and the random numbers it gave.
++pub fn Boot.far(offline: bool, epoch_ms: f64, epoch_ns: u64, seed: [u8; 32]) -> Boot {
++    Boot { offline, waker: .None, epoch_ms, epoch_ns, seed }
++}
++
+ pub fn Boot.release(move b: Boot) {
+     let Boot { waker, .. } = move b
+     if move waker is .Some(w) { w.release() }
+--- a/pkg/netio/io.blood
++++ b/pkg/netio/io.blood
+@@ -175,7 +175,12 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R
+ /// The job still receives only the ordinary linear handle, after boot.
+ pub fn with_io_prepared<T: std.Storable,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
+     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+-    let settings = host_paths(config)
++    with_io_on_worker(host_paths(config), prepare, body)
++}
++
++/// The same for a task that isn't the program's first. Its settings come from `host_paths`, which only that one may ask.
++pub fn with_io_on_worker<T: std.Storable,R>(settings: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
++    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, std.sys.Process } {
+     let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+     let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+     let evs_in = evs.sink()

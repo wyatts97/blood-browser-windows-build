@@ -1,0 +1,278 @@
+/// The network in a process of its own. A page's process is locked in: it opens no connection and no file. What it
+/// wants of the world it asks the network process for, over two pipes, and `Ask` is all that can be said there. It has
+/// no word for the cookie jar, for a header on every request, for a certificate exception or for any file but fonts.
+///
+/// Both ends look like the engine's own network thread to what is around them (`net.Handle`).
+///
+/// The idea of a small language for pages and of packing it follows Bloodscape (`pkg/net/page_wire.blood`, MIT licence).
+namespace livepage
+
+/// All that a page may ask for.
+@derive(bind.Pack)
+enum Ask {
+    Start { id: net.ReqId, req: net.Request }
+    Upload { id: net.ReqId, bytes: Vec<u8>, last: bool }
+    Cancel(net.ReqId)
+    PreflightAnswer { parent: net.ReqId, status: u16, headers: Vec<net.Header> }
+    /// `document.cookie`, which never tells of cookies that scripts may not read.
+    Cookie { id: net.ReqId, url: str, set: str, top: str, above: Vec<str> }
+    WsOpen { id: net.ReqId, url: str, protocols: Vec<str>, origin: str }
+    WsSend { id: net.ReqId, text: bool, bytes: Vec<u8> }
+    WsClose { id: net.ReqId, code: u16, reason: str }
+    /// The fonts of this computer, and which characters they have.
+    ListFonts(net.ReqId)
+    FinishFonts(net.ReqId)
+    /// Part of a font that was listed: what it offers, or the faces at these places.
+    ReadFont { id: net.ReqId, path: str, index: bool, faces: Vec<u64> }
+    LoadIndex(net.ReqId)
+}
+
+/// What the network process says first: the time and this page's own random numbers.
+@derive(bind.Pack)
+struct Greeting { ms: f64, ns: u64, seed: Vec<u8>, offline: bool }
+
+/// A frame is its length in four bytes, a kind and the rest. Bodies are most of it and go as they are.
+const PACKED: u8 = 1
+const PART: u8 = 2
+const WHOLE: u8 = 3
+/// The longest frame. An upload can be larger than any answer.
+const LONGEST: u64 = 0x4000_0000
+/// How much one call reads or writes.
+const GULP: u64 = 1_048_576
+
+/// What the page's command is for the other side. None for one that a page has no business with.
+fn Ask.of(move c: net.Cmd) -> Option<Ask> {
+    match move c {
+        .Start { id, req } => .Some(.Start { id, req: move req })
+        .Upload { id, bytes, last } => .Some(.Upload { id, bytes: move bytes, last })
+        .Cancel(id) => .Some(.Cancel(id))
+        .PreflightAnswer { parent, status, headers } => .Some(.PreflightAnswer { parent, status, headers: move headers })
+        .Cookie { id, url, set, top, above } => .Some(.Cookie { id, url: move url, set: move set, top: move top, above: move above })
+        .WsOpen { id, url, protocols, origin, .. } => .Some(.WsOpen { id, url: move url, protocols: move protocols, origin: move origin })
+        .WsSend { id, text, bytes } => .Some(.WsSend { id, text, bytes: move bytes })
+        .WsClose { id, code, reason } => .Some(.WsClose { id, code, reason: move reason })
+        .ListFonts(id) => .Some(.ListFonts(id))
+        .FinishFonts(id) => .Some(.FinishFonts(id))
+        .ReadFile { id, path, font } => match move font {
+            .Some(.Index) => .Some(.ReadFont { id, path: move path, index: true, faces: [] })
+            .Some(.Faces(at)) => .Some(.ReadFont { id, path: move path, index: false, faces: move at })
+            .None => .None
+        }
+        .LoadCache { id, name } => if name == net.FONT_CACHE { .Some(.LoadIndex(id)) } else { .None }
+        _ => .None
+    }
+}
+
+/// The same for the thread that does it. `fonts` are those that the page was told of.
+fn Ask.command(move a: Ask, fonts: std.Map<str, bool>) -> Option<net.Cmd> {
+    match move a {
+        .Start { id, req } => {
+            // Only tools look at what is sent, and only the jar says which cookies are.
+            req.inspect = false
+            req.cookies = .None
+            req.disk_parts = []
+            .Some(.Start { id, req: move req })
+        }
+        .Upload { id, bytes, last } => .Some(.Upload { id, bytes: move bytes, last })
+        .Cancel(id) => .Some(.Cancel(id))
+        .PreflightAnswer { parent, status, headers } => .Some(.PreflightAnswer { parent, status, headers: move headers })
+        .Cookie { id, url, set, top, above } => .Some(.Cookie { id, url: move url, set: move set, top: move top, above: move above })
+        .WsOpen { id, url, protocols, origin } => .Some(.WsOpen { inspect: false, id, url: move url, protocols: move protocols, origin: move origin })
+        .WsSend { id, text, bytes } => .Some(.WsSend { id, text, bytes: move bytes })
+        .WsClose { id, code, reason } => .Some(.WsClose { id, code, reason: move reason })
+        .ListFonts(id) => .Some(.ListFonts(id))
+        .FinishFonts(id) => .Some(.FinishFonts(id))
+        .ReadFont { id, path, index, faces } => {
+            if !fonts.contains(path) { return .None }
+            .Some(.ReadFile { id, path: move path, font: .Some(if index { .Index } else { .Faces(move faces) }) })
+        }
+        .LoadIndex(id) => .Some(.LoadCache { id, name: base.own(net.FONT_CACHE) })
+    }
+}
+
+/// An answer without what a page has no right to: cookies that its scripts can't read, and what was sent.
+fn clean(move e: net.Event) -> net.Event {
+    match move e {
+        .Head { id, head } => {
+            head.wire = .None
+            head.headers.retain { h => !std.text.eq_ignore_ascii_case(h.name, "set-cookie") }
+            for i in 0..head.hop.len() {
+                head.hop[i].cookies = .None
+                head.hop[i].headers.retain { h => !std.text.eq_ignore_ascii_case(h.name, "cookie") }
+            }
+            .Head { id, head: move head }
+        }
+        .Failed { id, kind, message, cookies, blocked_url, .. } => .Failed { id, kind, message: move message, sent: [], cookies, blocked_url: move blocked_url }
+        other => move other
+    }
+}
+
+fn put_frame(mut o: std.bytes.Bytes, kind: u8, body: [u8]) {
+    o.push_u32_le((body.len() + 1).to_u32())
+    o.push_byte(kind)
+    o.push_bytes(body)
+}
+
+fn put_body(mut o: std.bytes.Bytes, kind: u8, id: net.ReqId, bytes: [u8]) {
+    o.push_u32_le((bytes.len() + 9).to_u32())
+    o.push_byte(kind)
+    o.push_u64_le(id.raw)
+    o.push_bytes(bytes)
+}
+
+fn put_ask(mut o: std.bytes.Bytes, a: Ask) {
+    let b = std.buf.new<u8>()
+    a.pack(mut b)
+    put_frame(mut o, PACKED, b.view_of())
+}
+
+fn put_event(mut o: std.bytes.Bytes, e: net.Event) {
+    match e {
+        .Data { id, bytes } => put_body(mut o, PART, id, bytes)
+        .Done { id, bytes } => put_body(mut o, WHOLE, id, bytes)
+        _ => {
+            let b = std.buf.new<u8>()
+            e.pack(mut b)
+            put_frame(mut o, PACKED, b.view_of())
+        }
+    }
+}
+
+/// What a page asks, without the length. None if it is nothing a page says: then it isn't ours any more.
+fn read_ask(frame: [u8]) -> Option<Ask> {
+    if frame.len() < 2 || frame[0] != PACKED { return .None }
+    try {
+        let body = frame[1..]
+        let r = bind.reader_with_limit(body, LONGEST)?
+        let a = bind.Pack.unpack<Ask>(body, mut r)?
+        bind.finished(body, r)?
+        .Some(move a)
+    } catch { std.Malformed { .. } | bind.TooLarge { .. } => .None }
+}
+
+fn read_event(frame: [u8]) -> Option<net.Event> {
+    if frame.len() < 2 { return .None }
+    let body = frame[1..]
+    match frame[0] {
+        PART | WHOLE => {
+            if body.len() < 8 { return .None }
+            let id = net.ReqId { raw: std.bytes.load_u64_le(body, 0) }
+            let bytes = body[8..].to_vec()
+            .Some(if frame[0] == PART { net.Event.Data { id, bytes: move bytes } } else { net.Event.Done { id, bytes: move bytes } })
+        }
+        PACKED => try {
+            let r = bind.reader_with_limit(body, LONGEST)?
+            let e = bind.Pack.unpack<net.Event>(body, mut r)?
+            bind.finished(body, r)?
+            .Some(move e)
+        } catch { std.Malformed { .. } | bind.TooLarge { .. } => .None }
+        _ => .None
+    }
+}
+
+fn read_greeting(frame: [u8]) -> Option<Greeting> {
+    if frame.len() < 2 || frame[0] != PACKED { return .None }
+    try {
+        let body = frame[1..]
+        let r = bind.reader_with_limit(body, 4096)?
+        let g = bind.Pack.unpack<Greeting>(body, mut r)?
+        bind.finished(body, r)?
+        if g.seed.len() == 32 { .Some(move g) } else { .None }
+    } catch { std.Malformed { .. } | bind.TooLarge { .. } => .None }
+}
+
+/// One end of a pipe, as the C library counts files. -1 is none.
+fn pipe(handle: u64, writes: bool) -> i32 needs { Native } {
+    Native.pipe_file(handle, if writes { O_BINARY } else { O_BINARY | O_RDONLY })
+}
+const O_RDONLY: i32 = 0
+const O_BINARY: i32 = 0x8000
+
+/// Blood doesn't know that this waits, so it counts as a task at work. The window gives our programs more threads for
+/// that (`BLOOD_THREADS`).
+fn fill(from: i32, mut b: [u8]) -> bool needs { Native } {
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.num.min(at + GULP, b.len())
+        let n = Native.read_pipe(from, mut b[at..end])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// The next frame without its length. None when the other side has gone or talks nonsense.
+fn next_frame(from: i32) -> Option<Vec<u8>> needs { Native } {
+    let size = [0u8; 4]
+    if !fill(from, mut size) { return .None }
+    let n = std.bytes.load_u32_le(size, 0).to_u64()
+    if n == 0 || n > LONGEST { return .None }
+    // Room comes as the bytes do: a length alone costs nothing.
+    let b: Vec<u8> = []
+    while b.len() < n {
+        let at = b.len()
+        let end = std.num.min(at + GULP, n)
+        b.append_move(std.Vec.filled(end - at, 0u8))
+        if !fill(from, mut b[at..end]) { return .None }
+    }
+    .Some(move b)
+}
+
+fn pour(to: i32, b: [u8]) -> bool needs { Native } {
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.num.min(at + GULP, b.len())
+        let n = Native.write_pipe(to, b[at..end])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+// ---- The page's process
+
+/// Run `body` with a network that is at the other end of two pipes. False if nobody is there.
+@inline
+fn with_far_io(from: i32, to: i32, body: (move net.Handle) -> ()) -> bool needs { std.tasks.Tasks, Native } {
+    let .Some(first) = next_frame(from) else { return false }
+    let .Some(hello) = read_greeting(first) else { return false }
+    let seed = [0u8; 32]
+    for i in 0u64..32 { seed[i] = hello.seed[i] }
+    let asks: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+    let heard = news.sink()
+    let tx = asks.sink()
+    scope {
+        let hearing = fork { hear(from, heard) }
+        let asking = fork { ask(to, asks) }
+        body(net.Handle.make(move tx, move news, net.Boot.far(hello.offline, hello.ms, hello.ns, seed)))
+        // The body closed its handle, which says `Quit`. Then the pipe closes, the other side ends, and so does the hearing.
+        std.tasks.Task.join_ok(move asking)
+        std.tasks.Task.join_ok(move hearing)
+    }
+    asks.release()
+    heard.release()
+    true
+}
+
+fn hear(from: i32, to: std.sync.Sink<net.Event>) needs { Native } {
+    while next_frame(from) is .Some(frame) {
+        let .Some(e) = read_event(frame) else { break }
+        let _ = to.send(move e)
+    }
+    // Without its network a page is of no use: it ends, and the window says so.
+    let _ = to.send(.WsMessage { id: net.WIRE, text: false, bytes: [11] })
+    let _ = Native.close_pipe(from)
+}
+
+fn ask(to: i32, asks: std.sync.Channel<net.Cmd>) needs { Native } {
+    let o = std.bytes.Bytes.new()
+    while move (try asks.recv()) is .Ok(c) {
+        if c is .Quit { break }
+        let .Some(a) = Ask.of(move c) else { continue }
+        o.clear()
+        put_ask(mut o, a)
+        if !pour(to, o.view_of()) { break }
+    }
+    let _ = Native.close_pipe(to)
+}

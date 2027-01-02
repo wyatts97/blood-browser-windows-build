@@ -4,7 +4,7 @@ Package {
     name: "livepage"
     version: "0.1.0"
     entry: "livepage.main"
-    ffi: Ffi { symbols: ["blood_windows_chain", "OpenFileMappingA", "MapViewOfFile", "memcpy", "GetProcessHeap", "HeapCompact"] }
+    ffi: Ffi { symbols: ["blood_windows_chain", "OpenFileMappingA", "MapViewOfFile", "memcpy", "GetProcessHeap", "HeapCompact", "_open_osfhandle", "_read", "_write", "_close", "ExitProcess"] }
     deps: [
         Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "engine" }, Dep { name: "jsjit" }, Dep { name: "net" }, Dep { name: "paint" }, Dep { name: "raster" }
         Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }

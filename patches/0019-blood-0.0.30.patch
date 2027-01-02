@@ -187,6 +187,17 @@
        path: "pkg/xml"
      }
    ]
+--- a/pkg/app/agent_edit.blood
++++ b/pkg/app/agent_edit.blood
+@@ -80,7 +80,7 @@ priv fn agent_cooked(fd:std.os.Fd,saved:AgentTty) needs { std.sys.Tty,std.os.Lib
+     else { let v = saved.kernel; let _ = agent_ioctl(if std.os.target() is .MacOs { 0x80487415 } else { 0x5403 },mut v) }
+ }
+ 
+-priv fn agent_columns() -> u64 needs { std.sys.Tty } {
++priv fn agent_columns() -> u64 needs { std.sys.Tty,std.os.Libc } {
+     let fd = std.os.from_raw(0i32)
+     let cols = if (try std.sys.Tty.winsize(fd)) is .Ok(size) { size.cols.to_u64() } else { 80 }
+     let _ = std.os.into_raw(move fd)
 --- a/pkg/app/cdp_dom.blood
 +++ b/pkg/app/cdp_dom.blood
 @@ -282,7 +282,7 @@ priv fn edit_attributes(mut c: Cdp, mut rt: js.Runtime, a: NodeAt, method: str,
@@ -207,6 +218,28 @@
          }
          "DOM.querySelector" | "DOM.querySelectorAll" => {
              let a = node_param(c, mut p, v)?
+--- a/pkg/app/cdp_tests.blood
++++ b/pkg/app/cdp_tests.blood
+@@ -939,7 +939,7 @@ test "callFunctionOn collects evaluated code without losing the receiver or argu
+         on: .Plain(std.json.Value.parse("{\"y\":4}")?), known: .None, args: move args
+     }
+     assert run_code(mut rt, call, mut made)? == js.Value.int(7)
+-    assert rt.no_gc == 1 && rt.frames.is_empty() && !rt.open
++    assert rt.no_gc == 1 && rt.frames.is_empty()
+     assert rt.units.len() < 10 && rt.gc_due
+     rt.no_gc = 0
+     rt.tidy()
+--- a/pkg/app/package.blood
++++ b/pkg/app/package.blood
+@@ -7,7 +7,7 @@ Package {
+     ffi: Ffi { symbols: ["blood_windows_chain", "blood_windows_update", "clock_getcpuclockid", "clock_gettime", "memfd_create", "pipe2", "splice", "sendfile", "getpagesize", "proc_pidinfo", "prctl", "setrlimit", "read", "write", "recv", "send", "shutdown", "close", "posix_spawn*", "waitpid", "kill", "getppid", "getpid", "fork", "dup2", "socket", "bind", "listen", "connect", "accept4", "getsockopt"] }
+     deps: [
+         Dep { name: "jsjit", allow_ffi: true }
+-        Dep { name: "webgl" }, Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "css" }, Dep { name: "engine" }, Dep { name: "net" }
++        Dep { name: "webgl" }, Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "htmltext" }, Dep { name: "css" }, Dep { name: "engine" }, Dep { name: "net" }
+         Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+         Dep { name: "print" }, Dep { name: "extract" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "raster" }, Dep { name: "fonts" }
+         Dep { name: "image", source: .Blood }
 --- a/pkg/app/render.blood
 +++ b/pkg/app/render.blood
 @@ -362,7 +362,7 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp

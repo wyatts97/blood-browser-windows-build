@@ -1,7 +1,9 @@
 /// Keeps one page alive for a browser window: takes the window's input, runs the page, and paints
 /// it into memory both share.
 ///
-/// Usage: livepage MEMORY BYTES. MEMORY names a mapping of BYTES bytes for strips of pixels.
+/// Usage: livepage page MEMORY BYTES FROM TO. MEMORY is a mapping of BYTES bytes for strips of pixels, FROM and TO are the
+/// pipes to the network process (`world.blood`), all of them handles this process was started with.
+/// Or for tools: livepage MEMORY BYTES, with the name of a mapping. Then the network is in this process, too.
 /// Commands come over standard input and events go to standard output (`wire.blood`).
 ///
 /// Input, resizing and the check for changes follow Blood Browser's own remote control
@@ -47,6 +49,17 @@ shareable extern service Native {
     fn process_heap() -> u64 = "GetProcessHeap"
     @target(os: "windows")
     fn compact(heap: u64, flags: u32) -> u64 = "HeapCompact"
+    /// The C library passes a list as its place and its length, which is just what these three take.
+    @target(os: "windows")
+    fn pipe_file(handle: u64, flags: i32) -> i32 = "_open_osfhandle"
+    @target(os: "windows")
+    fn read_pipe(file: i32, mut to: [u8]) -> i32 = "_read"
+    @target(os: "windows")
+    fn write_pipe(file: i32, from: [u8]) -> i32 = "_write"
+    @target(os: "windows")
+    fn close_pipe(file: i32) -> i32 = "_close"
+    @target(os: "windows")
+    fn leave(code: u32) = "ExitProcess"
 }
 const MAP_WRITE: u32 = 2
 
@@ -54,6 +67,8 @@ linear struct Live {
     /// Finished messages for the window. One task writes them, so questions about requests can go in between.
     tx: std.sync.Sink<Vec<u8>>
     out: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The network is another process, which has the cookies of all pages.
+    far: bool
     /// The person scrolls, so paint as often as possible.
     rolling: bool = false
     /// The row at the top of the window, as far as the page and the window agree.
@@ -94,6 +109,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
             let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
             return if Native.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
         }
+        if args.len() == 1 && args[0] == "network" { run_network(); return 0 }
+        if args.len() == 5 && args[0] == "page" { return locked_page(args[1..]) }
         if args.len() != 2 { std.sys.Stdio.eprintln("usage: livepage MEMORY BYTES"); return 2 }
         let bytes = std.num.parse_u64(args[1]) ?? 0
         let memory = provide { std.mem.Arena } {
@@ -104,9 +121,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if memory == 0 || bytes == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
         // A page from the web gets no files. What it may reach on the local network is still open.
         let config = net.Config { allow_file: false, cache_bytes: CACHE_BYTES }
-        net.with_io(config, { move io => serve(move io, memory, bytes) })
+        net.with_io(config, { move io => serve(move io, memory, bytes, false) })
         0
     }
+}
+
+/// A page whose process is locked in. What it works with was put into it when it started: the memory, and the pipes to
+/// the network process. It opens nothing by name.
+fn locked_page(given: [str]) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, Native, jsjit.RunGenerated } {
+    let n: [u64; 4] = [0, 0, 0, 0]
+    for i in 0u64..4 { n[i] = std.num.parse_u64(given[i]) ?? return 2 }
+    let memory = if n[0] == 0 || n[1] == 0 { 0u64 } else { Native.map_view(n[0], MAP_WRITE, 0, 0, n[1]) }
+    if memory == 0 { std.sys.Stdio.eprintln("livepage: no shared memory"); return 1 }
+    let from = pipe(n[2], false)
+    let to = pipe(n[3], true)
+    if from < 0 || to < 0 { std.sys.Stdio.eprintln("livepage: no network"); return 1 }
+    if with_far_io(from, to, { move io => serve(move io, memory, n[1], true) }) { 0 } else { 1 }
 }
 
 fn send(l: Live) { let _ = l.tx.send(l.out.view_of().to_vec()) }
@@ -122,9 +152,9 @@ fn write_messages(all: std.sync.Channel<Vec<u8>>) needs { std.sys.Stdio } {
     }
 }
 
-fn serve(move io: net.Handle, memory: u64, bytes: u64) needs { jsjit.RunGenerated, std.sys.Stdio, std.tasks.Tasks, Native } {
+fn serve(move io: net.Handle, memory: u64, bytes: u64, far: bool) needs { jsjit.RunGenerated, std.sys.Stdio, std.tasks.Tasks, Native } {
     let messages = std.sync.Channel.new<Vec<u8>>(MESSAGES)
-    let l = Live { tx: messages.sink() }
+    let l = Live { tx: messages.sink(), far }
     let events = io.rx.sink()
     let orders = std.sync.Channel.new<web.Order>(MESSAGES)
     let from_window = orders.sink()
@@ -379,6 +409,7 @@ fn cookie_key(c: net.Cookie) -> str {
 
 /// Tells the window which cookies changed, for the other tabs. Answers when to look again, 0 for no need.
 fn share_cookies(mut l: Live, mut p: web.Page) -> u64 needs { std.sys.Stdio } {
+    if l.far { return 0 }
     if std.mem.take(mut p.host.tools.jar) is .Some(jar) {
         let changed = cookie_news(mut l.known, jar)
         let at: u64 = 0
