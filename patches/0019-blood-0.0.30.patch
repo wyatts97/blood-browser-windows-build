@@ -2076,6 +2076,14 @@
          if slot == NONE && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color) { continue }
          if slot == NONE { slot = add_glyph(mut p.cache.glyphs, mut db, key, run, size, sub, level) }
          let iy = std.f32.floor(at.y + 0.5).to_i32()
+--- a/pkg/print/package.blood
++++ b/pkg/print/package.blood
+@@ -6,4 +6,5 @@ Package {
+         Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "css" }, Dep { name: "fonts" }
+         Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "raster" }
+     ]
++    test_deps: [Dep { name: "htmltext" }]
+ }
 --- a/pkg/print/print_tests.blood
 +++ b/pkg/print/print_tests.blood
 @@ -65,7 +65,7 @@ test "conic and variable alpha gradients use the sampled primitive path" {
