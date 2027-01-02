@@ -105,7 +105,7 @@ fn test() -> io::Result<bool> {
                 memory.into(),
                 number(&waits).to_string().into(),
                 "environment".into(),
-            ][..if trust == Trust::Cage { 7 } else { 6 }],
+            ][..if trust == Trust::Cage { 8 } else { 7 }],
             input: &input,
             output: Some(&output),
             handles: &[],
@@ -186,30 +186,33 @@ fn attempts(args: &[OsString]) {
         fs::read_dir(folder).map(drop)
     });
     say("write a file", fs::write(&args[1], "here"));
-    say("connect to this computer", {
-        text(2)
-            .parse()
-            .map_err(io::Error::other)
-            .and_then(|a| TcpStream::connect_timeout(&a, brief).map(drop))
-    });
-    say(
-        "listen for connections",
-        TcpListener::bind("127.0.0.1:0").map(drop),
-    );
-    say(
-        "look up a name",
-        ("example.com", 443).to_socket_addrs().map(drop),
-    );
-    say("connect to the internet", {
-        let address = ([1, 1, 1, 1], 443).into();
+    // Rust gives up altogether where there is no network at all.
+    fn net(name: &str, attempt: impl FnOnce() -> io::Result<()> + std::panic::UnwindSafe) {
+        let none = |_| Err(io::Error::other("no network at all"));
+        say(name, std::panic::catch_unwind(attempt).unwrap_or_else(none));
+    }
+    std::panic::set_hook(Box::new(|_| ()));
+    let here = text(2);
+    net("connect to this computer", || {
+        let address = here.parse().map_err(io::Error::other)?;
         TcpStream::connect_timeout(&address, brief).map(drop)
     });
-    say("start a program", {
+    net("listen for connections", || {
+        TcpListener::bind("127.0.0.1:0").map(drop)
+    });
+    net("look up a name", || {
+        ("example.com", 443).to_socket_addrs().map(drop)
+    });
+    net("connect to the internet", || {
+        TcpStream::connect_timeout(&([1, 1, 1, 1], 443).into(), brief).map(drop)
+    });
+    say(
+        "start a program",
         Command::new("C:\\Windows\\System32\\cmd.exe")
             .args(["/c", "exit"])
             .status()
-            .map(drop)
-    });
+            .map(drop),
+    );
     // SAFETY: plain calls with texts that end with a NUL and places of ours. What they open stays open until the end.
     unsafe {
         let parent = text(3).parse().unwrap_or(0);
