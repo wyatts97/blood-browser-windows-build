@@ -10,7 +10,7 @@ import time
 
 import psutil
 
-from measure import Page
+from measure import QUIT, Page, judge
 
 HOME = b"""<!DOCTYPE html><title>none</title><canvas id=c></canvas><p style="font:16px Georgia">words</p><script>
 document.cookie = 'theme=grey';
@@ -57,6 +57,7 @@ def main():
     folder = os.path.abspath(sys.argv[1])
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=judge, args=([],), daemon=True).start()
     site = f"http://127.0.0.1:{server.server_port}"
     titles, number = {}, 0
     for turn in range(3):
@@ -74,7 +75,7 @@ def main():
                             sizes.append(f"{p.memory_info().private / 2**20:.0f}")
                 print(f"{way}: {took:6.3f} s, {page.frames} pictures, MB {'+'.join(sizes):8} {title[:110]!r} {page.process.poll() or ''}")
                 titles.setdefault(address, set()).add(title)
-                page.send(8)
+                page.send(QUIT)
                 page.process.stdin.close()
                 try:
                     page.process.wait(5)
