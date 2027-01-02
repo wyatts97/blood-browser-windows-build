@@ -17,7 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: as-is, edit: "true" }
+          - { name: page program, edit: "true", packages: livepage }
+          - { name: app, edit: "true", packages: app }
+          - { name: probes, edit: "true", packages: appprobe canvasprobe jsprobe memprobe netprobe platformprobe siteprobe webprobe }
+          - { name: benches, edit: "true", packages: jsbench jsdom jsnum reflowprobe rxcheck stylespeed wasmprobe }
           - { name: canvas, edit: "true", tests: "pkg/engine/web/canvas_notes_tests.blood pkg/engine/web/canvas_tests.blood pkg/engine/web/canvas_layer_tests.blood pkg/engine/web/canvas_path_tests.blood" }
     name: ${{ matrix.name }}
     steps:
@@ -40,7 +43,7 @@ jobs:
           version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
           installer="$RUNNER_TEMP/blood-install.sh"
           curl -fsSL --retry 3 -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
-          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $installer" | sha256sum -c -
+          echo "aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e  $installer" | sha256sum -c -
           sh "$installer" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check
@@ -52,9 +55,9 @@ jobs:
             exit ${bad:-0}
           fi
           git add -A; git -c user.name=ci -c user.email=ci@localhost commit -qm before
-          python3 /tmp/upgrade.py . livepage app appprobe canvasprobe jsbench jsdom jsnum jsprobe memprobe netprobe platformprobe reflowprobe rxcheck siteprobe stylespeed wasmprobe webprobe  2>&1 | tee all.txt
+          python3 /tmp/upgrade.py . ${{ matrix.packages }} 2>&1 | tee all.txt
           git diff > changes.diff; wc -l changes.diff
           ! grep -qE 'refused|rejected|error' all.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() && !matrix.tests }}
-        with: { name: changes, path: changes.diff }
+        with: { name: "changes ${{ matrix.name }}", path: changes.diff }
