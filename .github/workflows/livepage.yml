@@ -90,6 +90,7 @@ jobs:
           mkdir out
           CC="$RUNNER_TEMP/tuning/clang.sh" JOBS=4 packaging/windows/build-x64.sh "$RUNNER_TEMP/win-ir" out/livepage.exe
           cp LICENSE out/LICENSE.txt
+          cp own/NOTICE.txt out/NOTICE.txt
           cd out
           file livepage.exe
           sha256sum livepage.exe | tee SHA256SUMS.txt

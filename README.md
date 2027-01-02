@@ -20,4 +20,8 @@ The live page is compiled with whole-program optimisation and a recording of wha
 
 "Measure live pages on Windows" shows where the memory of ten live pages goes (`tools/measure.py`).
 
-Parts of it follow Blood Browser's own remote control (`pkg/app/cdp_*.blood`), which has the MIT licence.
+Parts of it follow Blood Browser's own remote control (`pkg/app/cdp_*.blood`), which has the MIT licence. Others follow Bloodscape, see `NOTICE.txt`.
+
+The live page is built from a later commit of the engine, which the workflow pins, with Blood 0.0.30.
+
+`livepage network` does the network for many pages: connections, cookies and fonts. Such a page has two pipes to it and needs nothing else, so it can run in a cage. `cage/` is that cage for Windows with tests that try to get out ("Test the cage on Windows"). It is not a boundary between sites: a page can ask the network process for any address.
