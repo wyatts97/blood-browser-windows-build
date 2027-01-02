@@ -715,7 +715,7 @@ fn key_doc(mut p: web.Page) -> u32 {
 }
 
 /// Pages that open a window get a tab instead, from the window.
-fn open_windows(mut l: Live, mut p: web.Page) needs { std.sys.Stdio } {
+fn open_windows(mut l: Live, mut p: web.Page) needs { jsjit.RunGenerated, std.sys.Stdio } {
     let asked: Vec<(u32, str)> = []
     for i in 0..p.host.tops.len() {
         let context = p.host.tops[i].context
@@ -775,7 +775,7 @@ fn page_marks(mut p: web.Page) -> u64 {
 }
 
 /// Records the page when something changed and the last recording was drawn. Answers when to look again.
-fn show(mut l: Live, mut p: web.Page) -> u64 {
+fn show(mut l: Live, mut p: web.Page) -> u64 needs { jsjit.RunGenerated } {
     let now = std.perf.now_ns()
     if l.hidden { return now + LAST_LOOK }
     // The last page stays in view until the next one arrives.

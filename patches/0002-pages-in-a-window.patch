@@ -25,6 +25,15 @@
          if move ev is .WsMessage { bytes, .. } { h.tools.wire.push(move bytes) }
          return
      }
+@@ -642,7 +644,7 @@ pub fn Host.stop_tree(mut h: Host) {
+ }
+ 
+ /// Stop the current document's load blockers, preserving API requests and other documents.
+-priv fn Host.stop_document(mut h: Host) {
++fn Host.stop_document(mut h: Host) {
+     h.view.refresh = .None
+     h.view.declared = .None
+     // Even a complete descendant may be waiting for its next document.
 --- a/pkg/engine/web/page.blood
 +++ b/pkg/engine/web/page.blood
 @@ -176,6 +176,12 @@ priv fn pump_one(mut p: Page, until: u64) -> bool needs { jsjit.RunGenerated } {
